@@ -36,7 +36,8 @@ class ScanActivity : BaseScanActivity() {
         }
         sessionId = id
         alleys = (1..Settings.alleyCount(this)).map { it.toString() } + Settings.customAlleys(this)
-        val session = SessionStore.getSession(this, sessionId)
+        val session = try { SessionStore.getSession(this, sessionId) }
+            catch (error: Exception) { PzUi.error(this, error); finish(); return }
         rawMaterials = session?.type == Session.TYPE_RAW
         val existing = session?.items
         scannedCount = existing?.size ?: 0
@@ -69,59 +70,64 @@ class ScanActivity : BaseScanActivity() {
     }
 
     private fun addSingle(item: ScanItem) {
-        when (SessionStore.addItem(this, sessionId, item)) {
-            SessionStore.AddResult.ADDED -> {
-                scannedCount++
-                updateCounter()
-                showStatus(
-                    getString(R.string.status_ok_format, item.product, Format.quantity(item)),
-                    R.color.status_ok
-                )
-                feedback(error = false)
-            }
-            SessionStore.AddResult.DUPLICATE -> {
-                showStatus(getString(R.string.status_duplicate), R.color.status_warn)
-                feedback(error = true)
-            }
-            null -> {
-                showStatus(getString(R.string.status_session_missing), R.color.status_error)
-                feedback(error = true)
+        PzUi.guard(this) {
+            when (SessionStore.addItem(this, sessionId, item)) {
+                SessionStore.AddResult.ADDED -> {
+                    scannedCount++
+                    updateCounter()
+                    showStatus(
+                        getString(R.string.status_ok_format, item.product, Format.quantity(item)),
+                        R.color.status_ok
+                    )
+                    feedback(error = false)
+                }
+                SessionStore.AddResult.DUPLICATE -> {
+                    showStatus(getString(R.string.status_duplicate), R.color.status_warn)
+                    feedback(error = true)
+                }
+                null -> {
+                    showStatus(getString(R.string.status_session_missing), R.color.status_error)
+                    feedback(error = true)
+                }
             }
         }
     }
 
     private fun promptPallets(item: ScanItem) {
         pauseScanning()
-        val base = PalletName.base(item.product)
-        val existing = SessionStore.getSession(this, sessionId)?.items.orEmpty()
-        PalletPrompt.show(
-            context = this,
-            item = item,
-            existingCount = PalletExpansion.matching(item, existing).size,
-            onOk = { count -> addPallets(item, base, count) },
-            onCancel = { resumeScanning() }
-        )
+        try {
+            val base = PalletName.base(item.product)
+            val existing = SessionStore.getSession(this, sessionId)?.items.orEmpty()
+            PalletPrompt.show(
+                context = this,
+                item = item,
+                existingCount = PalletExpansion.matching(item, existing).size,
+                onOk = { count -> addPallets(item, base, count) },
+                onCancel = { resumeScanning() }
+            )
+        } catch (error: Exception) { PzUi.error(this, error); resumeScanning() }
     }
 
     private fun addPallets(item: ScanItem, base: String, count: Int) {
-        val existing = SessionStore.getSession(this, sessionId)?.items.orEmpty()
-        val added = SessionStore.addItems(this, sessionId, PalletExpansion.expand(item, count, existing))
-        if (added == null) {
-            showStatus(getString(R.string.status_session_missing), R.color.status_error)
-            feedback(error = true)
-            resumeScanning()
-            return
-        }
-        scannedCount += added
-        updateCounter()
-        if (added > 0) {
-            showStatus(getString(R.string.status_pallets_added, base, added), R.color.status_ok)
-            feedback(error = false)
-        } else {
-            showStatus(getString(R.string.status_pallets_dup, base), R.color.status_warn)
-            feedback(error = true)
-        }
-        resumeScanning()
+        try {
+            val existing = SessionStore.getSession(this, sessionId)?.items.orEmpty()
+            val added = SessionStore.addItems(this, sessionId, PalletExpansion.expand(item, count, existing))
+            if (added == null) {
+                showStatus(getString(R.string.status_session_missing), R.color.status_error)
+                feedback(error = true)
+                return
+            }
+            scannedCount += added
+            updateCounter()
+            if (added > 0) {
+                showStatus(getString(R.string.status_pallets_added, base, added), R.color.status_ok)
+                feedback(error = false)
+            } else {
+                showStatus(getString(R.string.status_pallets_dup, base), R.color.status_warn)
+                feedback(error = true)
+            }
+        } catch (error: Exception) { PzUi.error(this, error) }
+        finally { resumeScanning() }
     }
 
     private fun finishSession() {

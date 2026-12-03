@@ -6,8 +6,10 @@ import android.view.View
 import android.widget.BaseAdapter
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.ViewModelProvider
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import pl.almara.inwentaryzacja.databinding.ActivityRwDetailBinding
+import pl.almara.inwentaryzacja.RwFinalizeViewModel.State
 
 /** Szczegóły RW: wybór osób, edycja pozycji, zatwierdzenie i wydruk / wysyłka PDF. */
 class RwDetailActivity : AppCompatActivity() {
@@ -20,6 +22,7 @@ class RwDetailActivity : AppCompatActivity() {
     private lateinit var rwId: String
     private lateinit var doc: RwDocument
     private lateinit var selection: ItemSelection
+    private val finalization by lazy { ViewModelProvider(this)[RwFinalizeViewModel::class.java] }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,14 +69,34 @@ class RwDetailActivity : AppCompatActivity() {
                     .putExtra(RwScanActivity.EXTRA_RETURN_ONLY, true)
             )
         }
-        binding.printButton.setOnClickListener { finalizeThen { RwPdf.print(this, doc) } }
-        binding.sendButton.setOnClickListener { finalizeThen { RwPdf.share(this, doc) } }
+        binding.approveButton.setOnClickListener { confirmApproval() }
+        binding.printButton.setOnClickListener {
+            if (locked() && binding.printButton.isEnabled) PzUi.guard(this) { RwPdf.print(this, doc) }
+        }
+        binding.sendButton.setOnClickListener {
+            if (locked() && binding.sendButton.isEnabled) sendPdf()
+        }
         binding.deleteButton.setOnClickListener { confirmDeleteDoc() }
+        RwStore.autoApprovals.observe(this) {
+            if (::doc.isInitialized && !locked() && RwStore.get(this, rwId)?.autoApproved == true) {
+                refresh()
+                checkAutoUpload()
+            }
+        }
+        finalization.state.observe(this, ::showFinalization)
     }
 
     override fun onResume() {
         super.onResume()
         refresh()
+        checkAutoUpload()
+    }
+
+    private fun checkAutoUpload() {
+        if (!isFinishing && !finalization.autoUploadChecked && doc.autoApproved &&
+            !DocumentBackups.isBackedUp(this, "RW", rwId)) {
+            finalization.start(this, rwId)
+        }
     }
 
     private fun refresh() {
@@ -85,13 +108,16 @@ class RwDetailActivity : AppCompatActivity() {
         doc = d
         val locked = d.number.isNotEmpty()
         binding.toolbar.title = d.number.ifEmpty { getString(R.string.rw_draft) }
-        binding.toolbar.subtitle = if (locked) getString(R.string.rw_locked) else null
+        binding.toolbar.subtitle = when {
+            d.autoApproved -> getString(R.string.rw_auto_approved)
+            locked -> getString(R.string.rw_locked)
+            else -> null
+        }
         binding.requesterButton.text =
             getString(R.string.rw_requester_label, d.requester.ifEmpty { getString(R.string.rw_choose) })
         binding.managerButton.text =
             getString(R.string.rw_manager_label, d.manager.ifEmpty { getString(R.string.rw_choose) })
-        binding.requesterButton.isEnabled = !locked
-        binding.managerButton.isEnabled = !locked
+        binding.approveButton.visibility = if (locked) View.GONE else View.VISIBLE
         binding.resumeButton.visibility = if (locked) View.GONE else View.VISIBLE
         binding.deleteButton.visibility = if (locked) View.GONE else View.VISIBLE
         binding.itemsList.adapter = RwItemAdapter(this, d.items, selection)
@@ -129,14 +155,17 @@ class RwDetailActivity : AppCompatActivity() {
     }
 
     private fun updateSelection() {
+        val editable = !selection.active && !finalization.waiting
         (binding.itemsList.adapter as? BaseAdapter)?.notifyDataSetChanged()
         binding.toolbar.visibility = if (selection.active) View.GONE else View.VISIBLE
-        binding.requesterButton.isEnabled = !selection.active && !locked()
-        binding.managerButton.isEnabled = !selection.active && !locked()
-        binding.resumeButton.isEnabled = !selection.active
-        binding.printButton.isEnabled = !selection.active
-        binding.sendButton.isEnabled = !selection.active
-        binding.deleteButton.isEnabled = !selection.active
+        binding.requesterButton.isEnabled = editable && !locked()
+        binding.managerButton.isEnabled = editable && !locked()
+        binding.resumeButton.isEnabled = editable
+        binding.approveButton.isEnabled = editable && !locked()
+        binding.printButton.isEnabled = editable && locked()
+        binding.sendButton.isEnabled = editable && locked()
+        binding.deleteButton.isEnabled = editable
+        binding.itemsList.isEnabled = !finalization.waiting
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -144,8 +173,8 @@ class RwDetailActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
     }
 
-    /** Zatwierdza dokument (nadaje numer) i wykonuje akcję, o ile dane są komplet­ne. */
-    private fun finalizeThen(action: () -> Unit) {
+    private fun confirmApproval() {
+        if (locked() || !binding.approveButton.isEnabled) return
         if (doc.items.isEmpty()) {
             Toast.makeText(this, R.string.rw_no_items, Toast.LENGTH_SHORT).show()
             return
@@ -154,23 +183,49 @@ class RwDetailActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.rw_pick_people, Toast.LENGTH_SHORT).show()
             return
         }
-        if (locked()) {
-            action()  // już zatwierdzony — ponowny wydruk / wysyłka bez pytania
-            return
-        }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.rw_confirm_title)
             .setMessage(R.string.rw_confirm_message)
             .setPositiveButton(R.string.rw_confirm_yes) { _, _ ->
-                PzUi.guard(this) {
-                    RwStore.finalize(this, rwId)
-                    SyncScheduler.request(this)
-                    refresh()
-                    action()
-                }
+                finalization.start(this, rwId)
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    private fun showFinalization(state: State) {
+        binding.uploadProgress.visibility = if (state == State.Waiting) View.VISIBLE else View.GONE
+        if (::doc.isInitialized) updateSelection()
+        when (state) {
+            State.Idle, State.Waiting -> Unit
+            is State.Failed -> {
+                finalization.consumeResult()
+                PzUi.error(this, state.error)
+            }
+            is State.Finished -> {
+                finalization.consumeResult()
+                refresh()
+                if (isFinishing) return
+                if (!state.uploaded && !DocumentBackups.hasRwPdf(this, rwId)) {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.rw_upload_unconfirmed)
+                        .setMessage(R.string.rw_upload_connect_wifi)
+                        .setPositiveButton(R.string.ok, null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun sendPdf() {
+        if (DocumentBackups.hasRwPdf(this, rwId)) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.rw_email_again_title)
+                .setMessage(R.string.document_email_again_message)
+                .setPositiveButton(R.string.rw_send_pdf) { _, _ -> PzUi.guard(this) { RwPdf.share(this, doc) } }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        } else PzUi.guard(this) { RwPdf.share(this, doc) }
     }
 
     private fun confirmDeleteDoc() {

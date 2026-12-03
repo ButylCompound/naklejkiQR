@@ -41,7 +41,7 @@ class PzStorageTest {
             preferences.add(pref)
             return base.getSharedPreferences(pref, mode)
         }
-        fun close() { preferences.forEach { base.deleteSharedPreferences(it) }; root.deleteRecursively() }
+        fun close() { SessionStore.close(this); preferences.forEach { base.deleteSharedPreferences(it) }; root.deleteRecursively() }
     }
 
     @Before fun setUp() { context = TestContext(base) }
@@ -346,6 +346,106 @@ class PzStorageTest {
         RwStore.putItem(context, doc.id, ItemJson.fromJson(JSONObject().put("product", "PA 6").put("quantity", 20)
             .put("unit", "kg").put("raw", "label").put("labelId", "abcdefgh")))
         return RwStore.finalize(context, doc.id)!!
+    }
+
+    @Test fun overdueRwsCloseOfflineAndUploadWithFlagWithoutSendingPzs() {
+        fun draft(createdAt: String, requester: String = "Jan", withItems: Boolean = true): RwDocument {
+            val doc = RwStore.create(context).copy(createdAt = createdAt, requester = requester, manager = "Ewa")
+            if (withItems) doc.items.add(ItemJson.fromJson(JSONObject().put("product", "PA 6").put("quantity", 20)))
+            JsonFiles.write(File(context.filesDir, "rw/${doc.id}.json"), JSONObject(RwStore.toJson(doc)))
+            return doc
+        }
+        val overdue = draft("2026-12-01 14:00:00")
+        val lastShift = draft("2026-12-02 13:59:59")
+        val current = draft("2026-12-02 14:00:00")
+        val noRequester = draft("2026-12-02 06:00:00", requester = "")
+        val noItems = draft("2026-12-02 06:00:00", withItems = false)
+        val manual = finalizedRw()
+        val pz = PzStore.approve(context, complete().id)
+        val pzDraft = complete()
+        val cutoff = java.time.Instant.parse("2026-12-02T15:00:00Z")
+
+        assertTrue(Settings.serverUrls(context).isEmpty())
+        RwStore.finalizeOverdue(context, cutoff.minusSeconds(1))
+        assertTrue(RwStore.get(context, overdue.id)!!.autoApproved)
+        assertEquals(lastShift, RwStore.get(context, lastShift.id))
+        RwStore.finalizeOverdue(context, cutoff)
+        val approved = RwStore.get(context, lastShift.id)!!
+        assertTrue(approved.autoApproved)
+        assertTrue(approved.number.startsWith("RW/2026/00/"))
+        val savedPdf = File(context.filesDir, "rw_pdf/${approved.id}/${RwPdf.fileName(approved)}").readBytes()
+        assertThrows(IllegalStateException::class.java) { RwStore.delete(context, approved.id) }
+        RwStore.finalizeOverdue(context, cutoff)
+        assertEquals(approved, RwStore.finalize(context, approved.id))
+        for (unchanged in listOf(current, noRequester, noItems, manual)) {
+            assertEquals(unchanged, RwStore.get(context, unchanged.id))
+        }
+        assertFalse(JSONObject(RwStore.toJson(manual)).has("autoApproved"))
+
+        TestServer().use { server ->
+            Settings.setServerUrls(context, server.url)
+            server.unavailable = true
+            assertFalse(ServerSync.perform(context, refreshData = false, automaticRwOnly = true))
+            assertFalse(DocumentBackups.isBackedUp(context, "RW", approved.id))
+            server.unavailable = false
+            assertTrue(ServerSync.perform(context, refreshData = false, automaticRwOnly = true))
+            assertEquals(2, server.rwBackups)
+            assertEquals(0, server.backups)
+            assertFalse(PzBackupStore.isBackedUp(context, pz.id))
+            assertEquals(pzDraft, PzStore.get(context, pzDraft.id))
+            assertFalse(DocumentBackups.isBackedUp(context, "RW", manual.id))
+            assertTrue(DocumentBackups.hasRwPdf(context, approved.id))
+            assertTrue(server.lastRwBackup!!.getJSONObject("document").getBoolean("autoApproved"))
+            assertTrue(ServerSync.perform(context, refreshData = false, automaticRwOnly = true))
+            assertEquals(2, server.rwBackups)
+
+            context.close()
+            context = TestContext(base)
+            Settings.setServerUrls(context, server.url)
+            assertTrue(ServerSync.perform(context))
+            assertEquals(approved, RwStore.get(context, approved.id))
+            assertTrue(DocumentBackups.hasRwPdf(context, approved.id))
+            assertArrayEquals(savedPdf, File(context.filesDir, "rw_pdf/${approved.id}/${RwPdf.fileName(approved)}").readBytes())
+        }
+    }
+
+    @Test fun targetedRwUploadSendsTheFinalizedPdfAndRequiresAValidReceipt() {
+        TestServer().use { server ->
+            Settings.setServerUrls(context, server.url)
+            val rw = finalizedRw()
+            val otherRw = finalizedRw()
+            val pz = PzStore.approve(context, complete().id)
+            val pdf = File(context.filesDir, "rw_pdf/${rw.id}/${RwPdf.fileName(rw)}").readBytes()
+            assertTrue(pdf.decodeToString().startsWith("%PDF-"))
+            server.wrongChecksum = true
+            assertFalse(ServerSync.perform(context, rwId = rw.id))
+            assertFalse(DocumentBackups.hasRwPdf(context, rw.id))
+            val first = server.lastRwBackup!!.toString()
+            val attachment = server.lastRwBackup!!.getJSONObject("pdf")
+            assertEquals(RwPdf.fileName(rw), attachment.getString("fileName"))
+            assertEquals(Digests.sha256(pdf), attachment.getString("sha256"))
+            assertArrayEquals(pdf, Base64.decode(attachment.getString("contentBase64"), Base64.DEFAULT))
+
+            server.wrongChecksum = false
+            assertTrue(ServerSync.perform(context, rwId = rw.id))
+            assertEquals(first, server.lastRwBackup!!.toString())
+            assertTrue(DocumentBackups.hasRwPdf(context, rw.id))
+            assertFalse(DocumentBackups.isBackedUp(context, "RW", otherRw.id))
+            assertFalse(PzBackupStore.isBackedUp(context, pz.id))
+            assertEquals(0, server.backups)
+            assertEquals(2, server.rwBackups)
+            assertEquals(0, server.catalogueRequests)
+
+            server.omitRwPdfOnRecovery = true
+            context.close()
+            context = TestContext(base)
+            Settings.setServerUrls(context, server.url)
+            assertTrue(ServerSync.perform(context))
+            assertEquals(rw, RwStore.get(context, rw.id))
+            assertTrue(DocumentBackups.isBackedUp(context, "RW", rw.id))
+            assertFalse(DocumentBackups.hasRwPdf(context, rw.id))
+            assertEquals(2, server.rwBackups)
+        }
     }
 
     @Test fun reinstallRecoversIdentityBothHistoriesOriginalPdfAndCounterFloors() {
@@ -691,6 +791,47 @@ class PzStorageTest {
         }
     }
 
+    @Test fun uploadsReuseParsedReferencesUntilRefreshOrServerReconnection() {
+        TestServer().use { server ->
+            Settings.setServerUrls(context, server.url)
+            assertTrue(ServerSync.perform(context))
+            val catalogue = CatalogStore.get(context)
+            val rules = LabelRuleStore.get(context)
+            assertTrue(ServerSync.perform(context, refreshData = false))
+            assertEquals(1, server.catalogueRequests)
+            assertEquals(1, server.ruleRequests)
+            assertSame(catalogue, CatalogStore.get(context))
+            assertSame(rules, LabelRuleStore.get(context))
+            assertTrue(ServerSync.perform(context, refreshData = true))
+            assertEquals(2, server.catalogueRequests)
+            assertNotSame(catalogue, CatalogStore.get(context))
+            server.failRegistration = true
+            assertFalse(ServerSync.perform(context, refreshData = false))
+            server.failRegistration = false
+            assertTrue(ServerSync.perform(context, refreshData = false))
+            assertEquals(3, server.catalogueRequests)
+            assertEquals(3, server.ruleRequests)
+        }
+    }
+
+    @Test fun corruptPzCacheAndReceiptDoNotBlockOtherBackups() {
+        TestServer().use { server ->
+            Settings.setServerUrls(context, server.url)
+            assertTrue(ServerSync.perform(context))
+            val doc = PzStore.approve(context, complete().id)
+            File(context.filesDir, "pz/" + UUID.randomUUID() + ".json").writeText("{")
+            File(context.filesDir, "material-catalog.json").writeText("{}")
+            File(context.filesDir, "label-rules.json").writeText("{}")
+            CatalogStore.reload(context)
+            LabelRuleStore.reload(context)
+            File(context.filesDir, "pz_backup").mkdirs()
+            File(context.filesDir, "pz_backup/" + doc.id + ".json").writeText("{broken")
+            assertTrue(ServerSync.perform(context))
+            assertTrue(PzBackupStore.isBackedUp(context, doc.id))
+            assertEquals(1, server.backups)
+        }
+    }
+
     private class TestServer(
         val documents: MutableMap<String, JSONObject> = Collections.synchronizedMap(mutableMapOf())
     ) : java.io.Closeable {
@@ -699,7 +840,10 @@ class PzStorageTest {
         @Volatile var unavailable = false
         @Volatile var requests = 0
         @Volatile var backups = 0
+        @Volatile var catalogueRequests = 0
+        @Volatile var ruleRequests = 0
         @Volatile var lastBackupBody: ByteArray? = null
+        @Volatile var lastRwBackup: JSONObject? = null
         @Volatile var invalidCatalog = false
         @Volatile var labelRules = JSONObject(InstrumentationRegistry.getInstrumentation().targetContext
             .assets.open("label-rules.json").bufferedReader().use { it.readText() })
@@ -715,6 +859,7 @@ class PzStorageTest {
         @Volatile var rwBackups = 0
         @Volatile var failRestoreModule = ""
         @Volatile var wrongRecoveryPdf = false
+        @Volatile var omitRwPdfOnRecovery = false
         private var installationId: String? = null
         private val counters = JSONObject()
         private val rwDocuments = mutableMapOf<String, JSONObject>()
@@ -736,6 +881,8 @@ class PzStorageTest {
                     while (position < body.size) { val read = input.read(body, position, body.size - position); check(read > 0); position += read }
                     var status = 200
                     requests++
+                    if (request[1] == "/materials/catalogue") catalogueRequests++
+                    if (request[1] == "/materials/label-rules") ruleRequests++
                     val response = when {
                         unavailable -> { status = 503; JSONObject() }
                         request[1] == "/materials/devices/register" -> {
@@ -756,6 +903,8 @@ class PzStorageTest {
                         request[0] == "GET" && request[1].contains("/documents") -> {
                             val path = request[1].substringBefore('?').split('/')
                             if (path.last() == "documents") {
+                                if (java.net.URI(request[1]).rawQuery.split('&').any { it == "after=" }) status = 400
+
                                 val entries = (documents.map { (id, value) -> "PZ" to value.getJSONObject("document") } +
                                     rwDocuments.map { (_, value) -> "RW" to value.getJSONObject("document") })
                                     .sortedBy { it.first + ":" + it.second.getString("id") }
@@ -777,7 +926,8 @@ class PzStorageTest {
                                 val stored = if (module == "PZ") documents.getValue(id) else rwDocuments.getValue(id)
                                 JSONObject().put("module", module).put("document", stored.getJSONObject("document"))
                                     .put("sha256", hashes.getValue(id)).put("storedAt", "2026-10-27T10:00:00Z").apply {
-                                        if (module == "PZ") put("pdf", JSONObject(stored.getJSONObject("pdf").toString()).apply {
+                                        val pdf = stored.optJSONObject("pdf")
+                                        if (pdf != null && (module == "PZ" || !omitRwPdfOnRecovery)) put("pdf", JSONObject(pdf.toString()).apply {
                                             if (wrongRecoveryPdf) put("sha256", "0".repeat(64))
                                         })
                                     }
@@ -797,10 +947,14 @@ class PzStorageTest {
                         request[1].startsWith("/materials/rw/") -> {
                             rwBackups++
                             val payload = JSONObject(String(body, Charsets.UTF_8))
+                            lastRwBackup = payload
                             val id = payload.getJSONObject("document").getString("id")
                             rwDocuments[id] = payload
                             hashes[id] = Digests.sha256(body)
-                            JSONObject().put("documentId", id).put("sha256", Digests.sha256(body)).put("storedAt", "2026-10-27T10:00:00Z")
+                            require(headers["x-content-sha256"] == Digests.sha256(body))
+                            JSONObject().put("documentId", id)
+                                .put("sha256", if (wrongChecksum) "0".repeat(64) else Digests.sha256(body))
+                                .put("storedAt", "2026-10-27T10:00:00Z")
                         }
                         else -> {
                             backups++

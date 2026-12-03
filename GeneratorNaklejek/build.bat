@@ -11,45 +11,44 @@ if not exist .venv\Scripts\activate.bat (
 
 call .venv\Scripts\activate.bat
 
-:: Instalacja PyInstaller
-where uv >nul 2>nul
-if %ERRORLEVEL% equ 0 (
-    set HAS_UV=1
-) else (
-    set HAS_UV=0
+if not exist .venv\Scripts\pyinstaller.exe (
+    where uv >nul 2>nul
+    if errorlevel 1 (
+        python -m pip install pyinstaller
+    ) else (
+        uv pip install pyinstaller
+    )
+    if errorlevel 1 goto error
 )
-
-if "%HAS_UV%"=="1" (
-    echo Instalowanie pakietu PyInstaller przy uzyciu 'uv'...
-    uv pip install pyinstaller
-) else (
-    echo Instalowanie pakietu PyInstaller przy uzyciu 'pip'...
-    python -m pip install pyinstaller
-)
-
-:: Czyszczenie poprzednich kompilacji
-if exist dist rmdir /S /Q dist
-if exist build rmdir /S /Q build
-if exist *.spec del /Q *.spec
 
 echo.
-echo Kompilowanie wersji GUI (GeneratorNaklejek.exe)...
-.venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed --name "GeneratorNaklejek" gui.py
+echo Kompilowanie wersji produkcyjnej (GeneratorNaklejek_Produkcja.exe)...
+.venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed --name "GeneratorNaklejek_Produkcja" gui.py
+if errorlevel 1 goto error
+
+echo.
+echo Kompilowanie wersji biurowej (GeneratorNaklejek_Biuro.exe)...
+.venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed --name "GeneratorNaklejek_Biuro" gui_office.py
+if errorlevel 1 goto error
 
 echo.
 echo Kompilowanie wersji dla opakowan (GeneratorNaklejek_Paczki.exe)...
 .venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed --name "GeneratorNaklejek_Paczki" gui_packs.py
+if errorlevel 1 goto error
 
 echo.
 echo Kompilowanie wersji CLI (GeneratorNaklejek_CLI.exe)...
 .venv\Scripts\pyinstaller.exe --noconfirm --onefile --console --name "GeneratorNaklejek_CLI" main.py
+if errorlevel 1 goto error
 
 echo.
 echo Kopiowanie wymaganych plikow pobocznych do folderu 'dist'...
 copy /Y sticker_template.tex dist\
 copy /Y sticker_template_lots.tex dist\
-copy /Y logo.jpg dist\
+copy /Y logo.png dist\
 copy /Y SumatraPDF-3.6.1-64.exe dist\
+if errorlevel 1 goto error
+if exist dist\GeneratorNaklejek.exe del /Q dist\GeneratorNaklejek.exe
 
 echo.
 echo Sprzatanie tymczasowych plikow kompilacji...
@@ -59,3 +58,9 @@ if exist *.spec del /Q *.spec
 echo.
 echo Gotowe pliki oraz wszystkie potrzebne zasoby znajduja sie w folderze 'dist'.
 pause
+exit /b 0
+
+:error
+echo [BLAD] Kompilacja nie powiodla sie.
+pause
+exit /b 1

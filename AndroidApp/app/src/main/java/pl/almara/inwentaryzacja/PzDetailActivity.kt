@@ -56,7 +56,7 @@ class PzDetailActivity : AppCompatActivity() {
         binding.addEntryButton.setOnClickListener { PzUi.guard(this) { saveHeader(); openEntry(null) } }
         binding.approveButton.setOnClickListener { PzUi.guard(this) { confirmApproval() } }
         binding.printButton.setOnClickListener { PzUi.guard(this) { doc?.let { PzPdf.print(this, it) } } }
-        binding.emailButton.setOnClickListener { PzUi.guard(this) { doc?.let { PzPdf.email(this, it) } } }
+        binding.emailButton.setOnClickListener { sendPdf() }
         binding.itemsList.setOnItemClickListener { _, _, position, _ ->
             val index = position - binding.itemsList.headerViewsCount
             val current = doc
@@ -81,6 +81,19 @@ class PzDetailActivity : AppCompatActivity() {
 
     override fun onResume() { super.onResume(); if (::id.isInitialized) PzUi.guard(this) { refresh() } }
 
+    private fun sendPdf() {
+        val current = doc?.takeIf { it.approved } ?: return
+        val send = { PzUi.guard(this) { PzPdf.email(this, current) } }
+        if (PzBackupStore.isBackedUp(this, current.id)) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.pz_email_again_title)
+                .setMessage(R.string.document_email_again_message)
+                .setPositiveButton(R.string.pz_email) { _, _ -> send() }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        } else send()
+    }
+
     private fun scheduleSave() {
         if (!loading && doc?.approved == false) { handler.removeCallbacks(save); handler.postDelayed(save, 350) }
     }
@@ -103,14 +116,14 @@ class PzDetailActivity : AppCompatActivity() {
         header.scanDate.text = getString(R.string.pz_label_value, getString(R.string.pz_scan_date), PzSummary.date(current.createdAt))
         supplierChoices()
         header.supplierInput.setText(current.supplier, false)
-        header.invoiceInput.setText(current.invoiceNumber)
+        if (header.invoiceInput.text.toString() != current.invoiceNumber) header.invoiceInput.setText(current.invoiceNumber)
         header.receiverButton.text = getString(R.string.pz_label_value, getString(R.string.pz_receiver), current.receiver.ifEmpty { getString(R.string.rw_choose) })
         when (current.deliveryMatches) {
             true -> header.matchGroup.check(R.id.matchYes)
             false -> header.matchGroup.check(R.id.matchNo)
             null -> header.matchGroup.clearChecked()
         }
-        header.deliveryCommentInput.setText(current.deliveryComment)
+        if (header.deliveryCommentInput.text.toString() != current.deliveryComment) header.deliveryCommentInput.setText(current.deliveryComment)
         header.deliveryCommentInputLayout.visibility = if (current.deliveryMatches == false) View.VISIBLE else View.GONE
         header.draftHeader.visibility = if (current.approved) View.GONE else View.VISIBLE
         header.approvedHeader.visibility = if (current.approved) View.VISIBLE else View.GONE
@@ -153,8 +166,11 @@ class PzDetailActivity : AppCompatActivity() {
             PzRow((index + 1).toString() + ". " + entry.materialName + " — " + PzUi.condition(this, entry),
                 PzUi.entryDetails(this, entry), entry.id, entry.condition == PzCondition.DAMAGED)
         }
-        rowsAdapter = PzRowsAdapter(this, rows, selection)
-        binding.itemsList.adapter = rowsAdapter
+        val adapter = rowsAdapter
+        if (adapter == null) {
+            rowsAdapter = PzRowsAdapter(this, rows, selection)
+            binding.itemsList.adapter = rowsAdapter
+        } else adapter.replaceRows(rows)
     }
 
     private fun updateSelection() {

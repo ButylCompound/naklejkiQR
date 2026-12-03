@@ -41,7 +41,8 @@ data class RwDocument(
     val createdAt: String,
     val requester: String,     // zamawiający (kto stworzył zapotrzebowanie)
     val manager: String,       // kierownik zmiany
-    val items: MutableList<ScanItem>  // ilość = ilość wydana; labelDate = kod (data dostawy)
+    val items: MutableList<ScanItem>,  // ilość = ilość wydana; labelDate = kod (data dostawy)
+    val autoApproved: Boolean = false
 )
 
 object Format {

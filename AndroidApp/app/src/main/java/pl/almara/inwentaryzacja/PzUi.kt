@@ -56,7 +56,15 @@ object PzUi {
 data class PzRow(val title: String, val detail: String, val key: String = "", val damaged: Boolean = false)
 
 class PzRowsAdapter(context: Context, rows: List<PzRow>, private val selection: ItemSelection? = null) :
-    ArrayAdapter<PzRow>(context, 0, rows) {
+    ArrayAdapter<PzRow>(context, 0, rows.toMutableList()) {
+    fun replaceRows(rows: List<PzRow>) {
+        if (count == rows.size && rows.indices.all { getItem(it) == rows[it] }) return
+        setNotifyOnChange(false)
+        clear()
+        addAll(rows)
+        notifyDataSetChanged()
+    }
+
     override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
         val binding = if (convertView == null) ItemSessionBinding.inflate(LayoutInflater.from(context), parent, false)
             else ItemSessionBinding.bind(convertView)

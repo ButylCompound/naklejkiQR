@@ -14,7 +14,15 @@ object DocumentNumbering {
 
     private fun file(context: Context) = File(context.noBackupFilesDir, "document-numbering.json")
 
-    private fun state(context: Context): JSONObject = JsonFiles.read(file(context)) ?: JSONObject().apply {
+    private fun state(context: Context): JSONObject = JsonFiles.read(file(context)) { value ->
+        UUID.fromString(value.getString("installationId"))
+        require(value.isNull("phoneNumber") || value.getInt("phoneNumber") > 0)
+        val counters = value.getJSONObject("counters")
+        for (key in counters.keys()) {
+            require(Regex("(PZ|RW)/[0-9]{4}").matches(key) && counters.getString(key).toLong() >= 0)
+        }
+        value
+    } ?: JSONObject().apply {
         put("installationId", UUID.randomUUID().toString())
         put("phoneNumber", JSONObject.NULL)
         put("counters", JSONObject())

@@ -15,7 +15,8 @@ object DocumentRecovery {
         while (DocumentNumbering.recoveryPending(context)) {
             check(active())
             val cursor = DocumentNumbering.recoveryCursor(context)
-            val page = routes.call { api, _ -> api.request("GET", path + query + "&after=" + URLEncoder.encode(cursor, "UTF-8")) }
+            val suffix = if (cursor.isEmpty()) "" else "&after=" + URLEncoder.encode(cursor, "UTF-8")
+            val page = routes.call { api, _ -> api.request("GET", path + query + suffix) }
             val documents = page.getJSONArray("documents")
             for (index in 0 until documents.length()) {
                 check(active())
@@ -33,7 +34,7 @@ object DocumentRecovery {
                 val storedAt = response.getString("storedAt")
                 OffsetDateTime.parse(storedAt)
                 check(active())
-                if (module == "PZ") {
+                val rwPdfHash = if (module == "PZ") {
                     val doc = PzJson.document(document)
                     val pdf = response.getJSONObject("pdf")
                     require(pdf.getString("fileName") == PzPdf.fileName(doc))
@@ -49,8 +50,13 @@ object DocumentRecovery {
                         LabelPhotos.acknowledge(context, id, item.id, photo, checkNotNull(routes.activeUrl))
                     }
                     PzStore.restore(context, doc, bytes)
-                } else RwStore.restore(context, RwStore.fromJson(document.toString()))
-                DocumentBackups.acknowledge(context, module, id, checkNotNull(routes.activeUrl), hash, storedAt)
+                    null
+                } else {
+                    val pdf = if (response.isNull("pdf")) null else response.getJSONObject("pdf")
+                    RwStore.restore(context, RwStore.fromJson(document.toString()), pdf)
+                }
+                DocumentBackups.acknowledge(context, module, id, checkNotNull(routes.activeUrl), hash, storedAt,
+                    pdfSha256 = rwPdfHash)
             }
             val next = if (page.isNull("nextCursor")) null else page.getString("nextCursor")
             require(next == null || (next > cursor && Regex("(PZ|RW):[a-f0-9-]{36}").matches(next) && documents.length() > 0))

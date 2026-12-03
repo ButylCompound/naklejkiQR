@@ -40,7 +40,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshList()
+        PzUi.guard(this) { refreshList() }
     }
 
     private fun refreshList() {
@@ -70,16 +70,18 @@ class MainActivity : AppCompatActivity() {
                 val name = form.sessionNameInput.text.toString().trim().ifEmpty { defaultName }
                 val type = if (form.sessionTypeGroup.checkedRadioButtonId == R.id.typeRaw)
                     Session.TYPE_RAW else Session.TYPE_PRODUCT
-                val session = SessionStore.createSession(this, name, type)
-                if (session == null) {
-                    form.sessionNameInput.error = getString(R.string.session_name_exists)
-                    return@setOnClickListener
+                PzUi.guard(this) {
+                    val session = SessionStore.createSession(this, name, type)
+                    if (session == null) {
+                        form.sessionNameInput.error = getString(R.string.session_name_exists)
+                        return@guard
+                    }
+                    dialog.dismiss()
+                    startActivity(
+                        Intent(this, ScanActivity::class.java)
+                            .putExtra(ScanActivity.EXTRA_SESSION_ID, session.id)
+                    )
                 }
-                dialog.dismiss()
-                startActivity(
-                    Intent(this, ScanActivity::class.java)
-                        .putExtra(ScanActivity.EXTRA_SESSION_ID, session.id)
-                )
             }
         }
         dialog.show()
@@ -90,8 +92,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle(R.string.delete_session)
             .setMessage(getString(R.string.delete_confirm, session.name))
             .setPositiveButton(R.string.delete) { _, _ ->
-                SessionStore.deleteSession(this, session.id)
-                refreshList()
+                PzUi.guard(this) { SessionStore.deleteSession(this, session.id); refreshList() }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()

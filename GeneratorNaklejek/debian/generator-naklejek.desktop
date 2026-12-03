@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Generator naklejek — Produkcja
+Comment=Generowanie i drukowanie etykiet QR
+Exec=generator-naklejek
+Icon=generator-naklejek
+Terminal=false
+Categories=Office;

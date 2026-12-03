@@ -11,6 +11,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
+import androidx.work.Data
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import org.json.JSONObject
@@ -19,12 +20,19 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 object ServerSync {
+    private val connected = mutableSetOf<List<String>>()
     @Synchronized
-    fun perform(context: Context, stopped: () -> Boolean = { false }): Boolean {
+    fun perform(context: Context, refreshData: Boolean = true, automaticRwOnly: Boolean = false,
+                rwId: String? = null,
+                stopped: () -> Boolean = { false }): Boolean {
         val urls = Settings.serverUrls(context)
         if (urls.isEmpty()) return true
         val routes = ServerRoutes(urls)
         val errors = mutableListOf<String>()
+        fun connectionFailed(error: Exception) {
+            if (error is java.io.IOException || error is ServerApiException && (error.status == 408 || error.status >= 500))
+                connected.remove(urls)
+        }
         fun active() = !stopped() && Settings.serverUrls(context) == urls
         val registeredRoutes = mutableSetOf<String>()
         fun register(api: ServerApi, url: String) {
@@ -47,30 +55,36 @@ object ServerSync {
         try {
             routes.call { api, url -> register(api, url) }
             registered = true
-        } catch (error: Exception) { errors.add(context.getString(R.string.server_registration_failed) + ": " + reason(context, error)) }
+        } catch (error: Exception) { connectionFailed(error); errors.add(context.getString(R.string.server_registration_failed) + ": " + reason(context, error)) }
 
         if (registered && active()) {
             try { DocumentRecovery.restore(context, routes, ::active) }
-            catch (error: Exception) { errors.add(context.getString(R.string.server_recovery_failed) + ": " + reason(context, error)) }
+            catch (error: Exception) { connectionFailed(error); errors.add(context.getString(R.string.server_recovery_failed) + ": " + reason(context, error)) }
         }
 
-        if (!active()) return true
-        try {
-            val catalog = routes.call { api, _ -> MaterialCatalog.parse(api.request("GET", "/catalogue")) }
+        val reconnected = rwId == null && registered && connected.add(urls)
+        if (rwId == null && (refreshData || reconnected)) {
             if (!active()) return true
-            CatalogStore.replace(context, catalog)
-        } catch (error: Exception) { errors.add(context.getString(R.string.server_catalog_failed) + ": " + reason(context, error)) }
+            try {
+                val catalog = routes.call { api, _ -> MaterialCatalog.parse(api.request("GET", "/catalogue")) }
+                if (!active()) return true
+                CatalogStore.replace(context, catalog)
+            } catch (error: Exception) { connectionFailed(error); errors.add(context.getString(R.string.server_catalog_failed) + ": " + reason(context, error)) }
 
-        if (!active()) return true
-        try {
-            val rules = routes.call { api, _ -> LabelRules.parse(api.request("GET", "/label-rules")) }
             if (!active()) return true
-            LabelRuleStore.replace(context, rules)
-        } catch (error: Exception) { errors.add(context.getString(R.string.server_rules_failed) + ": " + reason(context, error)) }
+            try {
+                val rules = routes.call { api, _ -> LabelRules.parse(api.request("GET", "/label-rules")) }
+                if (!active()) return true
+                LabelRuleStore.replace(context, rules)
+            } catch (error: Exception) { connectionFailed(error); errors.add(context.getString(R.string.server_rules_failed) + ": " + reason(context, error)) }
+
+        }
 
         if (registered && active() && !DocumentNumbering.recoveryPending(context)) {
             val identity = DocumentNumbering.identity(context)
-            for (doc in PzStore.list(context).filter { it.approved && !PzBackupStore.isBackedUp(context, it.id) }) {
+            val pendingPz = if (automaticRwOnly || rwId != null) emptyList() else
+                PzStore.list(context).filter { it.approved && !PzBackupStore.isBackedUp(context, it.id) }
+            for (doc in pendingPz) {
                 if (!active()) return true
                 try {
                     val pdf = PzPdf.build(context, doc)
@@ -92,17 +106,25 @@ object ServerSync {
                     if (!active()) return true
                     PzBackupStore.acknowledge(context, doc.id, urls.first(), sha256, storedAt)
                 } catch (error: Exception) {
+                    connectionFailed(error)
                     if (!active()) return true
                     val message = reason(context, error)
                     DocumentBackups.failed(context, "PZ", doc.id, urls.first(), message)
                     errors.add(context.getString(R.string.server_backup_failed) + " (" + doc.number + "): " + message)
                 }
             }
-            for (doc in RwStore.list(context).filter { it.number.isNotEmpty() && !DocumentBackups.isBackedUp(context, "RW", it.id) }) {
+            val rwDocuments = if (rwId == null) RwStore.list(context) else listOfNotNull(RwStore.get(context, rwId))
+            val pendingRw = rwDocuments.filter {
+                it.number.isNotEmpty() && (!automaticRwOnly || it.autoApproved) &&
+                    !DocumentBackups.isBackedUp(context, "RW", it.id)
+            }
+            for (doc in pendingRw) {
                 if (!active()) return true
                 try {
+                    val pdf = RwPdf.attachment(context, doc)
                     val payload = JSONObject().put("installationId", identity.installationId)
                         .put("phoneNumber", identity.phoneNumber).put("document", JSONObject(RwStore.toJson(doc)))
+                        .put("pdf", pdf)
                         .toString().toByteArray(Charsets.UTF_8)
                     val hash = Digests.sha256(payload)
                     val response = routes.call { api, url -> register(api, url); api.request("PUT", "/rw/" + doc.id + "/backup", payload) }
@@ -110,8 +132,10 @@ object ServerSync {
                     val storedAt = response.getString("storedAt")
                     OffsetDateTime.parse(storedAt)
                     if (!active()) return true
-                    DocumentBackups.acknowledge(context, "RW", doc.id, checkNotNull(routes.activeUrl), hash, storedAt)
+                    DocumentBackups.acknowledge(context, "RW", doc.id, checkNotNull(routes.activeUrl), hash, storedAt,
+                        pdfSha256 = pdf.getString("sha256"))
                 } catch (error: Exception) {
+                    connectionFailed(error)
                     if (!active()) return true
                     val message = reason(context, error)
                     DocumentBackups.failed(context, "RW", doc.id, urls.first(), message)
@@ -119,7 +143,7 @@ object ServerSync {
                 }
             }
         }
-        if (active()) Settings.setSyncResult(context, PzSummary.now(), errors.joinToString("\n"))
+        if (active() && rwId == null) Settings.setSyncResult(context, PzSummary.now(), errors.joinToString("\n"))
         return errors.isEmpty()
     }
 
@@ -131,7 +155,13 @@ object ServerSync {
 }
 
 class ServerSyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
-    override fun doWork(): Result = if (ServerSync.perform(applicationContext) { isStopped }) Result.success() else Result.retry()
+    override fun doWork(): Result {
+        val synced = ServerSync.perform(applicationContext,
+            refreshData = inputData.getBoolean("refresh_reference_data", false),
+            automaticRwOnly = inputData.getBoolean("automatic_rw_only", false),
+            rwId = inputData.getString("rw_id")) { isStopped }
+        return if (synced) Result.success() else Result.retry()
+    }
 }
 
 object SyncScheduler {
@@ -139,14 +169,25 @@ object SyncScheduler {
         val periodic = PeriodicWorkRequest.Builder(ServerSyncWorker::class.java, 1, TimeUnit.HOURS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork("warehouse-periodic-sync", ExistingPeriodicWorkPolicy.KEEP, periodic)
-        if (Settings.serverUrls(context).isNotEmpty()) request(context)
+        if (Settings.serverUrls(context).isNotEmpty()) request(context, refreshData = true)
     }
 
-    fun request(context: Context, replace: Boolean = false): UUID {
-        val work = OneTimeWorkRequest.Builder(ServerSyncWorker::class.java)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-        WorkManager.getInstance(context).enqueueUniqueWork("warehouse-sync",
-            if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, work)
+    fun request(context: Context, replace: Boolean = false, refreshData: Boolean = false,
+                automaticRwOnly: Boolean = false, rwId: String? = null): UUID {
+        val builder = OneTimeWorkRequest.Builder(ServerSyncWorker::class.java)
+            .setInputData(Data.Builder().putBoolean("refresh_reference_data", refreshData)
+                .putBoolean("automatic_rw_only", automaticRwOnly).putString("rw_id", rwId).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+        if (automaticRwOnly || rwId != null)
+            builder.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        val work = builder.build()
+        val name = when {
+            rwId != null -> "warehouse-rw-sync-$rwId"
+            automaticRwOnly -> "warehouse-auto-rw-sync"
+            else -> "warehouse-sync"
+        }
+        WorkManager.getInstance(context).enqueueUniqueWork(name,
+            if (replace || refreshData) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, work)
         return work.id
     }
 }

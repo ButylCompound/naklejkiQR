@@ -79,7 +79,7 @@ class SettingsActivity : AppCompatActivity() {
             .setView(pad(input))
             .setPositiveButton(R.string.ok) { _, _ ->
                 val value = input.text.toString().toIntOrNull()
-                if (value == null || value < 1) {
+                if (value == null || value !in 1..999) {
                     Toast.makeText(this, R.string.settings_alley_count_invalid, Toast.LENGTH_SHORT).show()
                 } else {
                     Settings.setAlleyCount(this, value)

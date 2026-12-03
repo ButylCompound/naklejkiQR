@@ -1,6 +1,10 @@
 package pl.almara.inwentaryzacja
 
 import android.app.Activity
+import android.content.ClipData
+import android.util.AtomicFile
+import android.util.Base64
+import androidx.core.util.tryWrite
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -20,6 +24,8 @@ import android.text.TextPaint
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import org.json.JSONObject
 
 /**
  * Generuje dokument RW jako PDF (A4) i udostępnia go do druku lub wysyłki.
@@ -53,45 +59,72 @@ object RwPdf {
         return "RW_${id.replace('/', '_')}.pdf"
     }
 
+    private fun file(context: Context, doc: RwDocument): File =
+        File(context.filesDir, "rw_pdf/" + doc.id + "/" + fileName(doc))
+
+    @Synchronized
     fun build(context: Context, doc: RwDocument): File {
-        val pdf = PdfDocument()
-        var pageNo = 1
-        var page = pdf.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNo).create())
-        var y = drawHeader(page.canvas, doc)
-
-        for ((i, item) in doc.items.withIndex()) {
-            val label = item.product + if (item.lot.isEmpty()) "" else "\n" + context.getString(R.string.pz_lot) + ": " + item.lot
-            val name = StaticLayout.Builder.obtain(label, 0, label.length, text,
-                (X_QTY_END - 40f - X_NAME - 6f).toInt())
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setIncludePad(false)
-                .build()
-            var firstLine = 0
-            do {
-                if (y + text.fontSpacing * 2 + ROW_PADDING > TABLE_BOTTOM) {
-                    pdf.finishPage(page)
-                    pageNo++
-                    page = pdf.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNo).create())
-                    y = drawHeader(page.canvas, doc)
-                }
-                val availableHeight = TABLE_BOTTOM - y - ROW_PADDING
-                var endLine = firstLine + 1
-                while (endLine < name.lineCount &&
-                    name.getLineBottom(endLine) - name.getLineTop(firstLine) <= availableHeight
-                ) endLine++
-                y = drawRow(page.canvas, i + 1, item, y, name, firstLine, endLine)
-                firstLine = endLine
-            } while (firstLine < name.lineCount)
+        check(doc.number.isNotEmpty())
+        val file = file(context, doc)
+        if (file.exists() || File(file.path + ".bak").exists()) {
+            AtomicFile(file).openRead().close()
+            return file
         }
+        val pdf = PdfDocument()
+        try {
+            var pageNo = 1
+            var page = pdf.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNo).create())
+            var y = drawHeader(page.canvas, doc)
 
-        drawSignatures(page.canvas, doc)
-        pdf.finishPage(page)
+            for ((i, item) in doc.items.withIndex()) {
+                val label = item.product + if (item.lot.isEmpty()) "" else "\n" + context.getString(R.string.pz_lot) + ": " + item.lot
+                val name = StaticLayout.Builder.obtain(label, 0, label.length, text,
+                    (X_QTY_END - 40f - X_NAME - 6f).toInt())
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setIncludePad(false)
+                    .build()
+                var firstLine = 0
+                do {
+                    if (y + text.fontSpacing * 2 + ROW_PADDING > TABLE_BOTTOM) {
+                        pdf.finishPage(page)
+                        pageNo++
+                        page = pdf.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNo).create())
+                        y = drawHeader(page.canvas, doc)
+                    }
+                    val availableHeight = TABLE_BOTTOM - y - ROW_PADDING
+                    var endLine = firstLine + 1
+                    while (endLine < name.lineCount &&
+                        name.getLineBottom(endLine) - name.getLineTop(firstLine) <= availableHeight
+                    ) endLine++
+                    y = drawRow(page.canvas, i + 1, item, y, name, firstLine, endLine)
+                    firstLine = endLine
+                } while (firstLine < name.lineCount)
+            }
 
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(dir, fileName(doc))
-        FileOutputStream(file).use { pdf.writeTo(it) }
-        pdf.close()
-        return file
+            drawSignatures(page.canvas, doc)
+            pdf.finishPage(page)
+
+            AtomicFile(file).tryWrite { pdf.writeTo(it) }
+            if (file.length() == 0L) throw IOException("Could not save RW PDF")
+            return file
+        } finally { pdf.close() }
+    }
+
+    fun attachment(context: Context, doc: RwDocument): JSONObject {
+        val bytes = build(context, doc).readBytes()
+        return JSONObject().put("fileName", fileName(doc))
+            .put("sha256", Digests.sha256(bytes))
+            .put("contentBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+    }
+
+    @Synchronized
+    fun restore(context: Context, doc: RwDocument, pdf: JSONObject): String {
+        require(pdf.getString("fileName") == fileName(doc))
+        val bytes = Base64.decode(pdf.getString("contentBase64"), Base64.DEFAULT)
+        val hash = pdf.getString("sha256")
+        require(bytes.isNotEmpty() && Digests.sha256(bytes) == hash)
+        AtomicFile(file(context, doc)).tryWrite { it.write(bytes) }
+        return hash
     }
 
     private fun drawHeader(c: Canvas, doc: RwDocument): Float {
@@ -175,6 +208,7 @@ object RwPdf {
             type = "application/pdf"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.rw_subject, doc.number))
+            clipData = ClipData.newRawUri("PDF", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, context.getString(R.string.rw_send_pdf)))

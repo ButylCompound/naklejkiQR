@@ -21,10 +21,10 @@ object Settings {
 
     /** Liczba alejek (górny limit wyboru w skanerze). */
     fun alleyCount(context: Context): Int =
-        prefs(context).getInt(KEY_ALLEYS, DEFAULT_ALLEYS)
+        prefs(context).getInt(KEY_ALLEYS, DEFAULT_ALLEYS).coerceIn(1, 999)
 
     fun setAlleyCount(context: Context, value: Int) {
-        prefs(context).edit().putInt(KEY_ALLEYS, value.coerceAtLeast(1)).apply()
+        prefs(context).edit().putInt(KEY_ALLEYS, value.coerceIn(1, 999)).apply()
     }
 
     /** Alejki niestandardowe (dopisywane na końcu listy wyboru w skanerze). */

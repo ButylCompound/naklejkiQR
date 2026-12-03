@@ -91,15 +91,68 @@ class PalletReconciliationTests(unittest.TestCase):
             'total_expected': 2,
             'total_scanned': 3,
             'matched': 1,
+            'renamed': 0,
             'missing': 1,
             'surplus': 2,
         })
         self.assertEqual(records['Matched']['Kategoria'], 'zgodne')
         self.assertEqual(records['Matched']['Alejka'], '4')
-        self.assertEqual(records['Matched']['Excel_Row'], 2)
         self.assertEqual(records['Missing']['Kategoria'], 'brakujace')
         self.assertEqual(records['Issued']['Kategoria'], 'nadwyzka')
         self.assertEqual(records['Unknown']['Kategoria'], 'nadwyzka')
+
+    def test_loose_matching_ignores_spacing_and_pairs_renamed_pallets_by_time_and_weight(self):
+        self.write_excel([
+            self.expected('ALBU C1E', 100),
+            self.expected('ALBU W0E', 200),
+        ])
+        self.write_csv([
+            self.scan('ALBU  c1e', 100),
+            self.scan('ALBU WOE RAL 9005', 200, number=2),
+        ])
+
+        exact = reconcile_inventory(self.excel_path, self.csv_path)
+        loose = reconcile_inventory(self.excel_path, self.csv_path, loose_matching=True)
+
+        self.assertEqual((exact['summary']['matched'], exact['summary']['missing']), (0, 2))
+        self.assertEqual(loose['summary'], {
+            'total_expected': 2,
+            'total_scanned': 2,
+            'matched': 1,
+            'renamed': 1,
+            'missing': 0,
+            'surplus': 0,
+        })
+        renamed = next(r for r in loose['records'] if r['Kategoria'] == 'inna_nazwa')
+        self.assertEqual(renamed['Produkt'], 'ALBU WOE RAL 9005 (arkusz: ALBU W0E)')
+
+    def test_repeated_sticker_scan_is_marked_as_duplicate(self):
+        self.write_excel([self.expected('Pallet', 100)])
+        self.write_csv([
+            self.scan('Pallet', 100),
+            self.scan('Pallet', 100, number=2),
+            self.scan('Other', 50, number=3),
+        ])
+
+        result = reconcile_inventory(self.excel_path, self.csv_path)
+
+        self.assertEqual(
+            [r['Status'] for r in result['records']],
+            ['🟢 Zgodna', '🟡 Nadwyżka – duplikat skanu', '🟡 Nadwyżka'],
+        )
+
+    def test_missing_pallets_show_aisle_from_sheet(self):
+        self.write_excel([
+            self.expected('Lettered', 10) | {'alejka': 'o5'},
+            self.expected('Numbered', 20) | {'alejka': 7},
+            self.expected('NoAisle', 30) | {'alejka': None},
+        ])
+        self.write_csv([self.scan('Other', 1)])
+
+        result = reconcile_inventory(self.excel_path, self.csv_path)
+        aisles = {r['Produkt']: r['Alejka'] for r in result['records'] if r['Kategoria'] == 'brakujace'}
+
+        self.assertEqual(aisles, {'Lettered': 'o5', 'Numbered': '7', 'NoAisle': ''})
 
     def test_duplicate_pallets_match_one_to_one_and_footer_is_ignored(self):
         repeated_header = {
@@ -171,6 +224,7 @@ class PalletReconciliationTests(unittest.TestCase):
             'total_expected': 1,
             'total_scanned': 1,
             'matched': 1,
+            'renamed': 0,
             'missing': 0,
             'surplus': 0,
         })

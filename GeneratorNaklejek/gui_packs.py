@@ -7,5 +7,5 @@ from gui import App
 
 if __name__ == "__main__":
     root = tk.Tk()
-    app = App(root, pack_mode=True)
+    app = App(root, mode="packs")
     root.mainloop()

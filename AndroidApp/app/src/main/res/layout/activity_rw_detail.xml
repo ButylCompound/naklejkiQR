@@ -66,6 +66,35 @@
             android:scrollbars="none" />
 
         <LinearLayout
+            android:id="@+id/uploadProgress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_marginEnd="12dp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/rw_upload_waiting" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/approveButton"
+            style="@style/Widget.Skaner.Button.Primary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minHeight="56dp"
+            android:text="@string/rw_approve" />
+
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
@@ -73,20 +102,28 @@
 
             <Button
                 android:id="@+id/printButton"
-                style="@style/Widget.Skaner.Button.Primary"
+                style="@style/Widget.Skaner.Button.Outlined"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:text="@string/rw_print" />
+                android:enabled="false"
+                android:minHeight="48dp"
+                android:text="@string/rw_print"
+                android:textColor="@color/rw_secondary_action"
+                app:strokeColor="@color/rw_secondary_action" />
 
             <Button
                 android:id="@+id/sendButton"
-                style="@style/Widget.Skaner.Button.Primary"
+                style="@style/Widget.Skaner.Button.Outlined"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="@string/rw_send_pdf" />
+                android:enabled="false"
+                android:minHeight="48dp"
+                android:text="@string/rw_send_pdf"
+                android:textColor="@color/rw_secondary_action"
+                app:strokeColor="@color/rw_secondary_action" />
         </LinearLayout>
 
         <Button

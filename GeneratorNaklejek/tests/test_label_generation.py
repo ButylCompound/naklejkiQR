@@ -19,6 +19,7 @@ sys.path.insert(0, str(PROJECT_DIR))
 import gui as generator_gui
 import label_generator
 import main
+import label_utils
 from label_generator import LatexError, TemplateError, generate_pdf
 from label_utils import (
     escape_latex,
@@ -53,7 +54,7 @@ class GeneratorTestCase(unittest.TestCase):
             if production_template:
                 shutil.copy2(PROJECT_DIR / 'sticker_template.tex', root)
                 shutil.copy2(PROJECT_DIR / 'sticker_template_lots.tex', root)
-                shutil.copy2(PROJECT_DIR / 'logo.jpg', root)
+                shutil.copy2(PROJECT_DIR / 'logo.png', root)
             elif template is not None:
                 (root / 'sticker_template.tex').write_text(template, encoding='utf-8')
             previous = Path.cwd()
@@ -369,6 +370,117 @@ class CliTests(GeneratorTestCase):
         with patch.object(main, 'load_state', return_value=state):
             return self.runner.invoke(main.app, arguments)
 
+    def test_cli_production_requires_date_initials_and_small_size(self):
+        cases = [
+            ([], 'Date and time are required'),
+            (['--date', '2026-11-12 10:00'], 'Operator initials are required'),
+            (['--date', '2026-11-12 10:00', '--operator', 'QC', '--size', '100x150'], '100x60 mm'),
+        ]
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments), patch.object(main, 'generate_pdf') as generate:
+                result = self.invoke(['--mode', 'production', '--name', 'Product', '--weight', '25', '--no-print', *arguments])
+                self.assertEqual(result.exit_code, 1)
+                self.assertIn(expected, result.output)
+                generate.assert_not_called()
+
+    def test_cli_production_asks_before_using_an_unusual_date(self):
+        with patch.object(main, 'generate_pdf') as generate:
+            result = self.invoke([
+                '--mode', 'production', '--name', 'Product', '--weight', '25',
+                '--operator', 'QC', '--date', '2000-01-01 08:00', '--no-print',
+            ])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('neither today nor yesterday', result.output)
+        generate.assert_not_called()
+
+    def test_cli_production_generates_a_label_with_required_fields(self):
+        with (
+            patch.object(main, 'factory_date_needs_warning', return_value=False),
+            patch.object(main, 'generate_pdf', return_value='label.pdf') as generate,
+            patch.object(main, 'save_state'),
+        ):
+            result = self.invoke([
+                '--mode', 'production', '--name', 'Product', '--weight', '25',
+                '--operator', 'QC', '--date', '2026-11-12 08:00', '--no-print',
+            ])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(generate.call_args.kwargs['operator'], 'QC')
+        self.assertEqual(generate.call_args.kwargs['date_override'], '2026-11-12 08:00')
+        self.assertEqual(generate.call_args.kwargs['label_size'], label_generator.LABEL_SIZES[0])
+
+    def test_cli_stops_the_batch_when_printing_fails(self):
+        with (
+            patch.object(main, 'generate_pdf', return_value='label.pdf') as generate,
+            patch.object(main, '_send_to_printer', return_value=False) as print_label,
+            patch.object(main, 'save_state') as save_state,
+        ):
+            result = self.invoke(['--mode', 'packs', '--packs', '12', '--copies', '6', '--name', 'Material', '--weight', '25'])
+        self.assertEqual(result.exit_code, 1)
+        generate.assert_called_once()
+        print_label.assert_called_once()
+        save_state.assert_not_called()
+
+    def test_cli_office_accepts_blank_date_and_initials_at_both_sizes(self):
+        for size, expected in zip(('100x60', '100x150'), label_generator.LABEL_SIZES):
+            with (
+                patch.object(main, 'generate_pdf', return_value='label.pdf') as generate,
+                patch.object(main, 'save_state'),
+                patch.object(label_utils, 'datetime') as clock,
+            ):
+                clock.now.return_value.strftime.return_value = '2026-11-12 10:00'
+                result = self.invoke(['--mode', 'office', '--name', 'Product', '--weight', '25', '--size', size, '--no-print'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(generate.call_args.kwargs['operator'], '')
+            self.assertEqual(generate.call_args.kwargs['date_override'], '2026-11-12 10:00')
+            self.assertEqual(generate.call_args.kwargs['label_size'], expected)
+
+    def test_cli_packs_allocates_lots_and_prints_copies_per_pack(self):
+        with (
+            patch.object(main, 'generate_pdf', return_value='label.pdf') as generate,
+            patch.object(main, '_send_to_printer', return_value=True) as print_label,
+            patch.object(main, 'save_state'),
+        ):
+            result = self.invoke([
+                '--mode', 'packs', '--packs', '12', '--copies', '6', '--name', 'Material', '--weight', '25',
+                '--size', '100x150', '--lot', 'LOT-A:3', '--lot', 'LOT-B:9',
+            ])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(generate.call_count, 12)
+        self.assertEqual(print_label.call_count, 72)
+        self.assertEqual([call.args[0] for call in generate.call_args_list], [f'Material ({i})' for i in range(1, 13)])
+        self.assertEqual([call.kwargs['lot_number'] for call in generate.call_args_list], ['LOT-A'] * 3 + ['LOT-B'] * 9)
+        self.assertEqual(len({call.kwargs['date_override'] for call in generate.call_args_list}), 1)
+        self.assertTrue(all(call.kwargs['template_file'] == 'sticker_template_lots.tex' for call in generate.call_args_list))
+        self.assertTrue(all(call.kwargs['label_size'] == label_generator.LABEL_SIZES[1] for call in generate.call_args_list))
+
+    def test_cli_rejects_bad_pack_options_before_generating_anything(self):
+        cases = [
+            (['--packs', '12'], '--mode packs'),
+            (['--mode', 'packs'], '--packs with a positive integer'),
+            (['--mode', 'packs', '--packs', '0'], 'positive integer'),
+            (['--mode', 'packs', '--packs', '12', '--lot', 'LOT-A'], 'LOT:COUNT'),
+            (['--mode', 'packs', '--packs', '12', '--lot', 'LOT-A:11'], 'wynosi 11'),
+        ]
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments), patch.object(main, 'generate_pdf') as generate:
+                result = self.invoke(['--name', 'Material', '--weight', '25', '--no-print', *arguments])
+                self.assertEqual(result.exit_code, 1)
+                self.assertIn(expected, result.output)
+                generate.assert_not_called()
+
+    def test_cli_packs_without_lots_can_generate_without_printing(self):
+        with (
+            patch.object(main, 'generate_pdf', return_value='label.pdf') as generate,
+            patch.object(main, '_send_to_printer') as print_label,
+            patch.object(main, 'save_state'),
+        ):
+            result = self.invoke(['--mode', 'packs', '--packs', '2', '--name', 'Material', '--weight', '25', '--no-print'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(generate.call_count, 2)
+        self.assertNotIn('lot_number', generate.call_args.kwargs)
+        self.assertEqual(generate.call_args.kwargs['template_file'], 'sticker_template.tex')
+        print_label.assert_not_called()
+
     def test_invalid_cli_inputs_have_clear_errors(self):
         cases = [
             (['--weight', '10', '--name', ' '], 'Product name is required'),
@@ -435,6 +547,7 @@ class PackModeTests(GeneratorTestCase):
     def app(label_size=label_generator.LABEL_SIZES[0]):
         return SimpleNamespace(
             pack_mode=True,
+            production_mode=False,
             name_var=FakeVar('Raw Material'),
             weight_var=FakeVar('25'),
             unit_var=FakeVar('kg'),
@@ -574,6 +687,7 @@ class PackModeTests(GeneratorTestCase):
     def test_invalid_copy_and_pack_counts_have_clear_errors(self):
         base = {
             'pack_mode': True,
+            'production_mode': False,
             'name_var': FakeVar('Raw Material'),
             'weight_var': FakeVar('25'),
             'unit_var': FakeVar('kg'),
@@ -599,9 +713,10 @@ class PackModeTests(GeneratorTestCase):
 
 class FactoryModeTests(GeneratorTestCase):
     @staticmethod
-    def app(date_value):
+    def app(date_value, production_mode=True):
         return SimpleNamespace(
             pack_mode=False,
+            production_mode=production_mode,
             name_var=FakeVar('Product'),
             weight_var=FakeVar('25'),
             unit_var=FakeVar('kg'),
@@ -626,6 +741,51 @@ class FactoryModeTests(GeneratorTestCase):
 
         self.assertIn('Data i czas są wymagane', show_error.call_args.args[1])
         generate.assert_not_called()
+
+    def test_initials_are_required_for_production(self):
+        fake_app = self.app('2026-11-12 10:00')
+        fake_app.operator_var.set(' ')
+        with (
+            patch.object(generator_gui.messagebox, 'showerror') as show_error,
+            patch.object(generator_gui, 'generate_pdf') as generate,
+        ):
+            generator_gui.App._process(fake_app, do_print=False)
+        self.assertEqual(show_error.call_args.args[1], 'Inicjały operatora są wymagane!')
+        generate.assert_not_called()
+
+    def test_production_always_uses_small_size_and_preserves_office_size_preference(self):
+        fake_app = self.app('2026-11-12 10:00')
+        fake_app.label_size_var.set(label_generator.LABEL_SIZES[1])
+        fake_app.state['last_label_size'] = label_generator.LABEL_SIZES[1]
+        with (
+            patch.object(generator_gui, 'factory_date_needs_warning', return_value=False),
+            patch.object(generator_gui, 'generate_pdf', return_value='label.pdf') as generate,
+            patch.object(generator_gui, 'print_pdf'),
+            patch.object(generator_gui, 'save_state') as save_state,
+            patch.object(generator_gui.messagebox, 'showerror') as show_error,
+        ):
+            generator_gui.App._process(fake_app, do_print=True)
+        self.assertEqual(generate.call_args.kwargs['label_size'], label_generator.LABEL_SIZES[0])
+        self.assertEqual(save_state.call_args.args[0]['last_label_size'], label_generator.LABEL_SIZES[1])
+        show_error.assert_not_called()
+
+    def test_office_and_packs_allow_empty_initials_and_use_current_time_for_blank_date(self):
+        for pack_mode in (False, True):
+            fake_app = self.app('', production_mode=False) if not pack_mode else PackModeTests.app()
+            fake_app.operator_var.set('')
+            with (
+                patch.object(label_utils, 'datetime') as clock,
+                patch.object(generator_gui.messagebox, 'askyesno', return_value=True),
+                patch.object(generator_gui.messagebox, 'showerror') as show_error,
+                patch.object(generator_gui, 'generate_pdf', return_value='label.pdf') as generate,
+                patch.object(generator_gui, 'print_pdf'),
+                patch.object(generator_gui, 'save_state'),
+            ):
+                clock.now.return_value.strftime.return_value = '2026-11-12 10:00'
+                generator_gui.App._process(fake_app, do_print=True)
+            self.assertEqual(generate.call_args.kwargs['operator'], '')
+            self.assertEqual(generate.call_args.kwargs['date_override'], '2026-11-12 10:00')
+            show_error.assert_not_called()
 
     def test_empty_quantity_error_is_polish(self):
         fake_app = self.app('2026-09-17 08:00')
@@ -676,7 +836,7 @@ class FactoryModeTests(GeneratorTestCase):
     def test_selected_size_is_used_for_generation_printing_and_saved(self):
         for label_size in label_generator.LABEL_SIZES:
             with self.subTest(label_size=label_size):
-                fake_app = self.app('2026-10-16 08:00')
+                fake_app = self.app('2026-10-16 08:00', production_mode=False)
                 fake_app.label_size_var.set(label_size)
                 with (
                     patch.object(generator_gui, 'factory_date_needs_warning', return_value=False),
@@ -688,12 +848,12 @@ class FactoryModeTests(GeneratorTestCase):
                     generator_gui.App._process(fake_app, do_print=True)
 
                 self.assertEqual(generate.call_args.kwargs['label_size'], label_size)
-                print_label.assert_called_once_with('label.pdf', printer_name='Zebra', match_pdf_size=True)
+                print_label.assert_called_once_with('label.pdf', printer_name='Zebra', match_pdf_size=True, label_size=label_size)
                 self.assertEqual(save_state.call_args.args[0]['last_label_size'], label_size)
                 show_error.assert_not_called()
 
     def test_selected_size_is_used_when_saving_a_pdf(self):
-        fake_app = self.app('2026-10-16 08:00')
+        fake_app = self.app('2026-10-16 08:00', production_mode=False)
         fake_app.label_size_var.set(label_generator.LABEL_SIZES[1])
         with (
             patch.object(generator_gui, 'factory_date_needs_warning', return_value=False),
@@ -709,6 +869,75 @@ class FactoryModeTests(GeneratorTestCase):
         self.assertEqual(generate.call_args.kwargs['label_size'], label_generator.LABEL_SIZES[1])
         print_label.assert_not_called()
         show_error.assert_not_called()
+
+
+@unittest.skipUnless(os.name == 'nt' or os.environ.get('DISPLAY'), 'No graphical display')
+class GuiModeTests(GeneratorTestCase):
+    def test_modes_show_the_right_controls_and_ignore_saved_size_for_production(self):
+        for mode in ('production', 'office', 'packs'):
+            with self.subTest(mode=mode):
+                try:
+                    root = generator_gui.tk.Tk()
+                except generator_gui.tk.TclError as error:
+                    self.skipTest(str(error))
+                root.withdraw()
+                try:
+                    with (
+                        patch.object(generator_gui, 'load_state', return_value={'last_label_size': label_generator.LABEL_SIZES[1]}),
+                        patch.object(generator_gui, 'get_printers', return_value=['Zebra']),
+                    ):
+                        app = generator_gui.App(root, mode=mode)
+                    root.update_idletasks()
+                    widgets = app.form.body.winfo_children()
+                    selectors = [widget for widget in widgets
+                                 if widget.winfo_class() == 'TCombobox' and tuple(widget['values']) == label_generator.LABEL_SIZES]
+                    labels = [widget['text'] for widget in widgets if widget.winfo_class() == 'TLabel']
+                    self.assertEqual(len(selectors), 0 if mode == 'production' else 1)
+                    self.assertEqual(app.label_size_var.get(), label_generator.LABEL_SIZES[0 if mode == 'production' else 1])
+                    self.assertEqual(any('Inicjały operatora (wymagane)' in label for label in labels), mode == 'production')
+                    self.assertEqual(any('Data i czas (wymagane' in label for label in labels), mode == 'production')
+                    self.assertEqual(hasattr(app, 'pack_count_var'), mode == 'packs')
+                    self.assertEqual(hasattr(app, 'lots_btn'), mode == 'packs')
+                finally:
+                    root.destroy()
+
+
+@unittest.skipIf(os.name == 'nt', 'Native CUPS printing tests')
+class LinuxPrintingTests(GeneratorTestCase):
+    def setUp(self):
+        patcher = patch.object(generator_gui.os, 'uname', return_value=SimpleNamespace(release='Linux'))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_discovers_cups_queues_without_inventing_a_printer(self):
+        with patch.object(generator_gui.subprocess, 'check_output', return_value='Zebra_ZD421\nOther\n'):
+            self.assertEqual(generator_gui.get_printers(), ['Zebra_ZD421', 'Other'])
+        with patch.object(generator_gui.subprocess, 'check_output', return_value=''):
+            self.assertEqual(generator_gui.get_printers(), [])
+
+    def test_prints_the_selected_size_without_scaling_or_rotation(self):
+        for size, media in zip(label_generator.LABEL_SIZES, ('100x60', '100x150')):
+            with self.subTest(size=size), patch.object(generator_gui.subprocess, 'run') as run:
+                generator_gui.print_pdf('/tmp/label.pdf', 'Zebra_ZD421', match_pdf_size=True, label_size=size)
+                command = run.call_args.args[0]
+                self.assertEqual(command[:3], ['lp', '-d', 'Zebra_ZD421'])
+                self.assertIn(f'media=Custom.{media}mm', command)
+                self.assertIn('orientation-requested=3', command)
+                self.assertIn('fit-to-page=false', command)
+                self.assertEqual(command[-1], '/tmp/label.pdf')
+                self.assertTrue(run.call_args.kwargs['check'])
+
+    def test_rejects_a_missing_printer_before_submitting_a_job(self):
+        with patch.object(generator_gui.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'wybierz drukarkę'):
+                generator_gui.print_pdf('/tmp/label.pdf', '')
+            run.assert_not_called()
+
+    def test_cups_failure_is_reported_instead_of_claiming_success(self):
+        error = subprocess.CalledProcessError(1, ['lp'], stderr='Printer unavailable')
+        with patch.object(generator_gui.subprocess, 'run', side_effect=error):
+            with self.assertRaisesRegex(RuntimeError, 'Printer unavailable'):
+                generator_gui.print_pdf('/tmp/label.pdf', 'Zebra_ZD421')
 
 
 class PrintingTests(GeneratorTestCase):

@@ -19,7 +19,7 @@ class CatalogScanUiTest {
     private val material = CatalogMaterial("pib32-id", "PIB32", "", "", emptyList())
 
     private fun restore(catalog: MaterialCatalog?) {
-        if (catalog == null) JsonFiles.delete(File(context.filesDir, "material-catalog.json"))
+        if (catalog == null) { JsonFiles.delete(File(context.filesDir, "material-catalog.json")); CatalogStore.reload(context) }
         else CatalogStore.replace(context, catalog)
     }
 

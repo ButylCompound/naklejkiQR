@@ -1,4 +1,4 @@
 plugins {
     // AGP 9+ ma wbudowaną obsługę Kotlina — osobny plugin kotlin-android nie jest już potrzebny
-    id("com.android.application") version "9.5.0" apply false
+    id("com.android.application") version "9.5.1" apply false
 }

@@ -5,12 +5,19 @@ import androidx.core.util.readText
 import androidx.core.util.writeText
 import org.json.JSONObject
 import java.io.File
-import java.io.FileNotFoundException
+import java.io.IOException
+import java.time.DateTimeException
+import org.json.JSONException
 
 object JsonFiles {
-    fun read(file: File): JSONObject? = try {
-        JSONObject(AtomicFile(file).readText())
-    } catch (_: FileNotFoundException) { null }
+    fun read(file: File): JSONObject? = read(file) { it }
+
+    fun <T> read(file: File, decode: (JSONObject) -> T): T? = try {
+        decode(JSONObject(AtomicFile(file).readText()))
+    } catch (_: IOException) { null }
+      catch (_: JSONException) { null }
+      catch (_: IllegalArgumentException) { null }
+      catch (_: DateTimeException) { null }
 
     fun write(file: File, value: JSONObject) = AtomicFile(file).writeText(value.toString())
     fun delete(file: File) = AtomicFile(file).delete()

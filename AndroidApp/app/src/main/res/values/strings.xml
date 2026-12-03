@@ -10,7 +10,7 @@
 
     <!-- Ustawienia -->
     <string name="settings_alley_count">Liczba alejek</string>
-    <string name="settings_alley_count_invalid">Podaj liczbę większą od zera</string>
+    <string name="settings_alley_count_invalid">Podaj liczbę od 1 do 999</string>
     <string name="settings_custom_alleys">Alejki niestandardowe</string>
     <string name="settings_requesters">Osoby pobierające</string>
     <string name="settings_managers">Kierownicy zmiany</string>
@@ -34,8 +34,10 @@
     <string name="rw_meta_format">%1$s  •  Pozycji: %2$d  •  %3$s</string>
     <string name="rw_item_code">Kod: %1$s</string>
     <string name="rw_resume">Skanuj dalej</string>
-    <string name="rw_locked">Zatwierdzony — tylko do druku</string>
+    <string name="rw_locked">Zatwierdzony</string>
+    <string name="rw_auto_approved">Zatwierdzony automatycznie</string>
     <string name="rw_confirm_title">Zatwierdzić RW?</string>
+    <string name="rw_approve">Zatwierdź RW</string>
     <string name="rw_confirm_message">Po zatwierdzeniu dokument dostanie numer i zostanie zablokowany do edycji oraz dalszego skanowania. Kontynuować?</string>
     <string name="rw_confirm_yes">Zatwierdź</string>
     <string name="rw_amount_prompt">Ilość pobrana (%1$s):</string>
@@ -48,6 +50,11 @@
     <string name="rw_no_items">Brak pozycji — najpierw zeskanuj materiały</string>
     <string name="rw_print">Drukuj</string>
     <string name="rw_send_pdf">Wyślij PDF</string>
+    <string name="rw_upload_waiting">Przygotowywanie PDF i wysyłanie RW na serwer…</string>
+    <string name="rw_upload_unconfirmed">Brak potwierdzenia wysyłki RW</string>
+    <string name="rw_upload_connect_wifi">Połącz się z firmową siecią Wi-Fi. Aplikacja ponowi wysyłkę. Jeśli problem nie ustąpi, wyślij PDF ręcznie e-mailem.</string>
+    <string name="rw_email_again_title">Wysłać RW także e-mailem?</string>
+    <string name="document_email_again_message">Serwer odebrał już ten dokument wraz z PDF. Wysłanie e-maila może spowodować dostarczenie drugiej kopii.</string>
     <string name="rw_subject">RW %1$s</string>
     <string name="rw_delete">Usuń dokument RW</string>
     <string name="rw_delete_confirm">Czy na pewno usunąć dokument „%1$s”?</string>

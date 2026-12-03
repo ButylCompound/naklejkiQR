@@ -1196,6 +1196,10 @@
           "type": "string",
           "pattern": "^RW/[0-9]{4}/(?:[0-9]+/)?[0-9]+$"
         },
+        "autoApproved": {
+          "type": "boolean",
+          "description": "True when the phone finalized this RW after the shift deadline. Missing or false means manual approval."
+        },
         "items": {
           "type": "array",
           "minItems": 1,
@@ -1225,6 +1229,32 @@
         },
         "document": {
           "$ref": "#/$defs/rwDocument"
+        },
+        "pdf": {
+          "type": "object",
+          "description": "Included by current clients. Older clients may omit it.",
+          "additionalProperties": false,
+          "required": [
+            "fileName",
+            "sha256",
+            "contentBase64"
+          ],
+          "properties": {
+            "fileName": {
+              "type": "string",
+              "pattern": "^RW_RW_[0-9]{4}_(?:[0-9]+_)?[0-9]+\\.pdf$"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "contentBase64": {
+              "type": "string",
+              "minLength": 1,
+              "contentEncoding": "base64",
+              "contentMediaType": "application/pdf"
+            }
+          }
         }
       }
     },

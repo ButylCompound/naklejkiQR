@@ -2,5 +2,6 @@
 <paths>
     <cache-path name="exports" path="exports/" />
     <files-path name="pz_documents" path="pz_pdf/" />
+    <files-path name="rw_documents" path="rw_pdf/" />
     <cache-path name="app_updates" path="updates/" />
 </paths>

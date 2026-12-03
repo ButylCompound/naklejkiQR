@@ -59,9 +59,24 @@ internal fun materialName(value: String): String = value.trim().replace(Regex("\
 object CatalogStore {
     private fun file(context: Context) = File(context.filesDir, "material-catalog.json")
 
-    @Synchronized
-    fun get(context: Context): MaterialCatalog? = JsonFiles.read(file(context))?.let(MaterialCatalog::parse)
+    private val cache = mutableMapOf<String, MaterialCatalog?>()
 
     @Synchronized
-    fun replace(context: Context, catalog: MaterialCatalog) = JsonFiles.write(file(context), catalog.json())
+    fun get(context: Context): MaterialCatalog? {
+        val path = file(context)
+        if (!cache.containsKey(path.absolutePath)) cache[path.absolutePath] = JsonFiles.read(path, MaterialCatalog::parse)
+        return cache[path.absolutePath]
+    }
+
+    @Synchronized
+    fun reload(context: Context): MaterialCatalog? {
+        cache.remove(file(context).absolutePath)
+        return get(context)
+    }
+
+    @Synchronized
+    fun replace(context: Context, catalog: MaterialCatalog) {
+        JsonFiles.write(file(context), catalog.json())
+        cache[file(context).absolutePath] = catalog
+    }
 }

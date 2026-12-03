@@ -37,10 +37,10 @@ class BaseInventoryTab(ttk.Frame):
 
 class PalletInventoryTab(BaseInventoryTab):
     """Zakładka dedykowana inwentaryzacji palet i porównaniu z Excelem."""
-    def __init__(self, parent, update_excel_callback=None):
+    def __init__(self, parent):
         super().__init__(parent)
-        self.update_excel_callback = update_excel_callback
         self.all_records = []
+        self.loose_var = tk.BooleanVar(value=True)
         self.current_sort_col = "Lp"
         self.current_sort_reverse = False
         
@@ -59,7 +59,10 @@ class PalletInventoryTab(BaseInventoryTab):
         
         self.lbl_matched = ttk.Label(self.kpi_frame, text="🟢 Zgodne: 0", font=("Segoe UI", 10, "bold"), foreground="#0a7e07")
         self.lbl_matched.pack(side="left", padx=15)
-        
+
+        self.lbl_renamed = ttk.Label(self.kpi_frame, text="🟠 Inna nazwa: 0", font=("Segoe UI", 10, "bold"), foreground="#c25e00")
+        self.lbl_renamed.pack(side="left", padx=15)
+
         self.lbl_missing = ttk.Label(self.kpi_frame, text="🔴 Brak w skanach: 0", font=("Segoe UI", 10, "bold"), foreground="#c61a09")
         self.lbl_missing.pack(side="left", padx=15)
         
@@ -75,6 +78,8 @@ class PalletInventoryTab(BaseInventoryTab):
         self.filter_var = tk.StringVar(value="all")
         ttk.Radiobutton(self.filter_frame, text="Wszystkie", variable=self.filter_var, value="all", command=self.apply_filters).pack(side="left", padx=5)
         ttk.Radiobutton(self.filter_frame, text="🟢 Zgodne", variable=self.filter_var, value="zgodne", command=self.apply_filters).pack(side="left", padx=5)
+        ttk.Radiobutton(self.filter_frame, text="Niezgodne", variable=self.filter_var, value="niezgodne", command=self.apply_filters).pack(side="left", padx=5)
+        ttk.Radiobutton(self.filter_frame, text="🟠 Inna nazwa", variable=self.filter_var, value="inna_nazwa", command=self.apply_filters).pack(side="left", padx=5)
         ttk.Radiobutton(self.filter_frame, text="🔴 Brak w skanach", variable=self.filter_var, value="brakujace", command=self.apply_filters).pack(side="left", padx=5)
         ttk.Radiobutton(self.filter_frame, text="🟡 Nadwyżka", variable=self.filter_var, value="nadwyzka", command=self.apply_filters).pack(side="left", padx=5)
         
@@ -85,7 +90,9 @@ class PalletInventoryTab(BaseInventoryTab):
         self.entry_search.bind("<KeyRelease>", lambda e: self.apply_filters())
         
         ttk.Button(self.filter_frame, text="Czyść", command=self.clear_search).pack(side="left", padx=2)
-        
+
+        ttk.Checkbutton(self.filter_frame, text="Dopasuj po dacie i wadze przy innej nazwie", variable=self.loose_var).pack(side="right", padx=5)
+
         # 3. Tabela (Treeview)
         self.table_frame = ttk.Frame(self)
         self.table_frame.pack(fill="both", expand=True, padx=10, pady=5)
@@ -123,20 +130,17 @@ class PalletInventoryTab(BaseInventoryTab):
         
         # Konfiguracja tagów (kolorowanie wierszy)
         self.tree.tag_configure("zgodne", background="#e8f8e8", foreground="#000000")
+        self.tree.tag_configure("inna_nazwa", background="#ffe9d6", foreground="#000000")
         self.tree.tag_configure("brakujace", background="#fde8e8", foreground="#000000")
         self.tree.tag_configure("nadwyzka", background="#fef6e4", foreground="#000000")
-        
+
         # 4. Panel dolny z eksportem
         self.bottom_frame = ttk.Frame(self, padding=10)
         self.bottom_frame.pack(fill="x", padx=10, pady=5)
-        
+
         self.btn_export = ttk.Button(self.bottom_frame, text="Eksportuj widoczną tabelę do Excela / CSV...", command=self.export_visible)
         self.btn_export.pack(side="right", padx=5)
-        
-        if self.update_excel_callback:
-            self.btn_update = ttk.Button(self.bottom_frame, text="Aktualizuj datę w Excelu dla zgodnych...", command=self.update_excel_callback)
-            self.btn_update.pack(side="right", padx=5)
-        
+
         self.lbl_count = ttk.Label(self.bottom_frame, text="Wyświetlono wierszy: 0")
         self.lbl_count.pack(side="left", padx=5)
 
@@ -153,6 +157,7 @@ class PalletInventoryTab(BaseInventoryTab):
         self.lbl_total_sys.config(text=f"Ogółem w systemie: {summary.get('total_expected', 0)}")
         self.lbl_total_scan.config(text=f"Zeskanowano: {summary.get('total_scanned', 0)}")
         self.lbl_matched.config(text=f"🟢 Zgodne: {summary.get('matched', 0)}")
+        self.lbl_renamed.config(text=f"🟠 Inna nazwa: {summary.get('renamed', 0)}")
         self.lbl_missing.config(text=f"🔴 Brak w skanach: {summary.get('missing', 0)}")
         self.lbl_surplus.config(text=f"🟡 Nadwyżka: {summary.get('surplus', 0)}")
         
@@ -169,8 +174,11 @@ class PalletInventoryTab(BaseInventoryTab):
         
         displayed_count = 0
         for rec in self.all_records:
-            # Filtr kategorii
-            if filter_type != "all" and rec.get("Kategoria") != filter_type:
+            # Filtr kategorii ("niezgodne" = wszystko poza zgodnymi)
+            if filter_type == "niezgodne":
+                if rec.get("Kategoria") == "zgodne":
+                    continue
+            elif filter_type != "all" and rec.get("Kategoria") != filter_type:
                 continue
                 
             # Szukajka po Nazwie lub Ilości lub Stanie
@@ -500,7 +508,7 @@ class MainWindow(tk.Tk):
         self.notebook.pack(fill="both", expand=True, padx=10, pady=5)
         
         # Zakładka 1
-        self.tab_palety = PalletInventoryTab(self.notebook, update_excel_callback=self.update_excel_dates)
+        self.tab_palety = PalletInventoryTab(self.notebook)
         self.notebook.add(self.tab_palety, text="Inwentaryzacja palet ")
         
         # Zakładka 2
@@ -570,7 +578,7 @@ class MainWindow(tk.Tk):
         try:
             current_tab = self.notebook.index(self.notebook.select())
             if current_tab == 0:
-                results = reconcile_inventory(excel_path, csv_path)
+                results = reconcile_inventory(excel_path, csv_path, loose_matching=self.tab_palety.loose_var.get())
                 self.tab_palety.populate_data(results)
                 messagebox.showinfo("Gotowe", f"Porównanie palet zakończone sukcesem!\n\nPrzeanalizowano:\n• Oczekiwanie w systemie: {results['summary']['total_expected']}\n• Zeskanowane na magazynie: {results['summary']['total_scanned']}")
             else:
@@ -581,72 +589,3 @@ class MainWindow(tk.Tk):
             messagebox.showerror("Błąd przetwarzania", f"Wystąpił błąd podczas porównywania:\n\n{e}")
         finally:
             self.btn_run.config(state="normal", text="▶ Uruchom porównanie i analizę")
-        
-    def update_excel_dates(self):
-        records = getattr(self.tab_palety, 'all_records', [])
-        matched_records = [r for r in records if r.get('Kategoria') == 'zgodne' and r.get('Excel_Row')]
-        
-        if not matched_records:
-            messagebox.showinfo("Brak danych", "Brak zgodnych palet do zaktualizowania.")
-            return
-            
-        excel_path = self.entry_excel.get().strip()
-        if not os.path.exists(excel_path):
-            messagebox.showerror("Błąd", "Plik Excel nie istnieje lub nie został wybrany.")
-            return
-            
-        confirm = messagebox.askyesno("Potwierdzenie", f"Czy na pewno chcesz zapisać dzisiejszą datę w kolumnie 'data inwentaryzacji' dla {len(matched_records)} zgodnych palet w pliku oryginalnym?\n\nUWAGA: Zmiany zostaną naniesione bezpośrednio na plik:\n{os.path.basename(excel_path)}")
-        if not confirm:
-            return
-            
-        try:
-            import xlwings as xw
-            from datetime import datetime
-            
-            # Wymuszamy uruchomienie Excela w tle
-            with xw.App(visible=False) as app_excel:
-                wb = app_excel.books.open(os.path.abspath(excel_path))
-                ws = wb.sheets['palety']
-                
-                # Szukanie kolumn w pierwszym wierszu (szukamy do kolumny ZZ)
-                header_row = ws.range('A1:ZZ1').value
-                col_idx_date = None
-                col_idx_alejka = None
-                for i, val in enumerate(header_row):
-                    if val:
-                        sval = str(val).strip().lower()
-                        if sval == 'data inwentaryzacji' and not col_idx_date:
-                            col_idx_date = i + 1
-                        elif sval == 'alejka' and not col_idx_alejka:
-                            col_idx_alejka = i + 1
-                    if col_idx_date and col_idx_alejka:
-                        break
-                        
-                if not col_idx_date:
-                    messagebox.showerror("Błąd", "Nie znaleziono kolumny 'data inwentaryzacji' w arkuszu 'palety'.")
-                    return
-                    
-                today = datetime.now().date()
-                
-                # Zapisujemy daty (i lokalizacje) bez naruszania struktury pliku
-                for rec in matched_records:
-                    row_idx = rec['Excel_Row']
-                    ws.range((row_idx, col_idx_date)).value = today
-                    
-                    if col_idx_alejka:
-                        alejka = str(rec.get('Alejka', '')).strip()
-                        if alejka:
-                            ws.range((row_idx, col_idx_alejka)).value = alejka
-                    
-                wb.save()
-                
-            messagebox.showinfo("Sukces", "Plik Excel został zaktualizowany.")
-            
-        except ImportError:
-            messagebox.showerror("Brak biblioteki", "Brakuje biblioteki 'xlwings'. Upewnij się, że zaktualizowałeś środowisko (requirements.txt).")
-        except Exception as e:
-            messagebox.showerror("Błąd zapisu", f"Wystąpił błąd podczas aktualizacji pliku Excel (sprawdź czy plik nie jest zablokowany):\n{e}")
-
-if __name__ == "__main__":
-    app = MainWindow()
-    app.mainloop()

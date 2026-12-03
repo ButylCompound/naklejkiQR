@@ -133,8 +133,7 @@ class SessionDetailActivity : AppCompatActivity() {
             this, savedInstanceState?.getStringArrayList("selected_items").orEmpty(),
             onChanged = ::updateSelection,
             onDelete = { keys ->
-                SessionStore.deleteItems(this, sessionId, keys)
-                refresh()
+                PzUi.guard(this) { SessionStore.deleteItems(this, sessionId, keys); refresh() }
             }
         )
 
@@ -147,10 +146,10 @@ class SessionDetailActivity : AppCompatActivity() {
             )
         }
         binding.shareCsvButton.setOnClickListener {
-            session?.let { CsvExporter.share(this, it) }
+            PzUi.guard(this) { session?.let { CsvExporter.share(this, it) } }
         }
         binding.saveCsvButton.setOnClickListener {
-            session?.let { saveCsvLauncher.launch(CsvExporter.fileName(it)) }
+            PzUi.guard(this) { session?.let { saveCsvLauncher.launch(CsvExporter.fileName(it)) } }
         }
         binding.deleteButton.setOnClickListener { confirmDelete() }
         binding.itemsList.setOnItemLongClickListener { _, _, position, _ ->
@@ -187,7 +186,7 @@ class SessionDetailActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        refresh()
+        PzUi.guard(this) { refresh() }
     }
 
     private fun refresh() {
@@ -234,8 +233,7 @@ class SessionDetailActivity : AppCompatActivity() {
             .setTitle(R.string.delete_session)
             .setMessage(getString(R.string.delete_confirm, s.name))
             .setPositiveButton(R.string.delete) { _, _ ->
-                SessionStore.deleteSession(this, sessionId)
-                finish()
+                PzUi.guard(this) { SessionStore.deleteSession(this, sessionId); finish() }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()

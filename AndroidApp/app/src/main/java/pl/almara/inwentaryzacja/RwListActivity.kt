@@ -30,10 +30,15 @@ class RwListActivity : AppCompatActivity() {
             docs.getOrNull(position)?.takeIf { it.number.isEmpty() }?.let { confirmDelete(it) }
             true
         }
+        RwStore.autoApprovals.observe(this) { refresh() }
     }
 
     override fun onResume() {
         super.onResume()
+        refresh()
+    }
+
+    private fun refresh() {
         docs = RwStore.list(this)
         binding.emptyState.visibility = if (docs.isEmpty()) View.VISIBLE else View.GONE
         binding.rwList.adapter = RwAdapter(this, docs)
@@ -57,7 +62,7 @@ class RwListActivity : AppCompatActivity() {
             .setTitle(R.string.rw_delete)
             .setMessage(getString(R.string.rw_delete_confirm, doc.number.ifEmpty { getString(R.string.rw_draft) }))
             .setPositiveButton(R.string.delete) { _, _ ->
-                PzUi.guard(this) { RwStore.delete(this, doc.id); onResume() }
+                PzUi.guard(this) { RwStore.delete(this, doc.id); refresh() }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()

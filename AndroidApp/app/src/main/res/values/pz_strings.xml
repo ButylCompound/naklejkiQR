@@ -3,6 +3,7 @@
     <string name="home_pz">PZ</string>
     <string name="pz_new">Nowy PZ</string>
     <string name="pz_draft">PZ roboczy</string>
+    <string name="pz_email_again_title">Wysłać PZ także e-mailem?</string>
     <string name="pz_pdf_title">Przyjęcie zewnętrzne (PZ)</string>
     <string name="pz_empty">Brak dokumentów PZ. Utwórz nowy dokument, aby przyjąć dostawę.</string>
     <string name="pz_supplier">Dostawca</string>

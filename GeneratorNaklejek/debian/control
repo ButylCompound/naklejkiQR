@@ -1,0 +1,9 @@
+Package: generator-naklejek-produkcja
+Version: 1.0
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Almara
+Depends: python3, python3-tk, python3-jinja2, python3-qrcode, python3-pil, texlive-latex-base, texlive-latex-recommended, lmodern, cups, cups-client
+Description: Generator etykiet QR dla produkcji
+ Generowanie i drukowanie etykiet 100 x 60 mm na drukarkach CUPS.

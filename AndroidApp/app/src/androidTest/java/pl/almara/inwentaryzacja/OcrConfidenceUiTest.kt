@@ -92,7 +92,7 @@ class OcrConfidenceUiTest {
             assertTrue(corrected.label!!.values.any { it.lowConfidence })
         } finally {
             PzStore.delete(context, document.id)
-            if (previousCatalog == null) JsonFiles.delete(File(context.filesDir, "material-catalog.json"))
+            if (previousCatalog == null) { JsonFiles.delete(File(context.filesDir, "material-catalog.json")); CatalogStore.reload(context) }
             else CatalogStore.replace(context, previousCatalog)
         }
     }

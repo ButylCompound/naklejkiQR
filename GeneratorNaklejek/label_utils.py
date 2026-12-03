@@ -1,7 +1,7 @@
 """Shared validation and formatting helpers for generated labels."""
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 _LATEX_ESCAPES = {
@@ -77,6 +77,12 @@ def normalize_label_date(value=None):
         except ValueError:
             pass
     raise ValueError('Date must use the format YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS.')
+
+
+def factory_date_needs_warning(label_date, today=None):
+    today = today or datetime.now().date()
+    entered_date = datetime.strptime(label_date, '%Y-%m-%d %H:%M').date()
+    return entered_date not in (today, today - timedelta(days=1))
 
 
 def numbered_pack_names(product_name, pack_count):

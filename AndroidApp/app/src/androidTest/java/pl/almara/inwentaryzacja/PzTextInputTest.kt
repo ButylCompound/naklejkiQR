@@ -1,17 +1,21 @@
 package pl.almara.inwentaryzacja
 
 import android.content.Intent
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.EditText
 import android.widget.ListView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.test.core.app.ActivityScenario
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.button.MaterialButton
@@ -123,5 +127,66 @@ class PzTextInputTest {
 
     @Test fun invoiceAndDeliveryCommentKeepFocusAndSaveInAnEmptyPz() = checkTyping(false)
     @Test fun invoiceAndDeliveryCommentKeepFocusAndSaveWithPalletRows() = checkTyping(true)
+
+    private fun shell(command: String): String = instrumentation.uiAutomation.executeShellCommand(command)
+        .use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().readText().trim() }
+
+    private fun typeWithKeyboard() {
+        idle()
+        val keyboard = instrumentation.uiAutomation.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        val key = keyboard?.root?.findAccessibilityNodeInfosByText("Type invoice character")?.firstOrNull()
+        assertNotNull("Test keyboard is visible", key)
+        assertTrue(key!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        idle()
+    }
+
+    private fun checkKeyboardConnection(transition: (ActivityScenario<PzDetailActivity>) -> Unit) {
+        assumeTrue(Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish"))
+        val automation = instrumentation.uiAutomation
+        val previousFlags = automation.serviceInfo.flags
+        automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        val previousKeyboard = shell("settings get secure default_input_method")
+        val testKeyboard = instrumentation.context.packageName + "/pl.almara.inwentaryzacja.PzTestKeyboard"
+        val doc = PzStore.create(context)
+        try {
+            shell("ime enable $testKeyboard")
+            shell("ime set $testKeyboard")
+            shell("settings put secure show_ime_with_hard_keyboard 1")
+            repeat(20) { index -> PzStore.putEntry(context, doc.id, PzEntry(UUID.randomUUID().toString(), null,
+                "Material $index", "LOT$index", "", "25".toBigDecimal(), "kg", PzCondition.OK, "", PzSummary.now())) }
+            ActivityScenario.launch<PzDetailActivity>(Intent(context, PzDetailActivity::class.java)
+                .putExtra(PzDetailActivity.EXTRA_ID, doc.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use { scenario ->
+                tapField(scenario, R.id.invoiceInput)
+                typeWithKeyboard()
+                scenario.onActivity { assertEquals("X", it.findViewById<EditText>(R.id.invoiceInput).text.toString()) }
+                transition(scenario)
+                typeWithKeyboard()
+                scenario.onActivity { assertEquals("XX", it.findViewById<EditText>(R.id.invoiceInput).text.toString()) }
+            }
+            assertEquals("XX", PzStore.get(context, doc.id)!!.invoiceNumber)
+        } finally {
+            shell("ime set $previousKeyboard")
+            shell("ime disable $testKeyboard")
+            automation.serviceInfo = automation.serviceInfo.apply { flags = previousFlags }
+            PzStore.delete(context, doc.id)
+        }
+    }
+
+    @Test fun softwareKeyboardStillTypesAfterChangingRowGrouping() = checkKeyboardConnection { scenario ->
+        scenario.onActivity { it.findViewById<android.widget.CompoundButton>(R.id.groupSwitch).isChecked = true }
+    }
+
+    @Test fun softwareKeyboardReconnectsAfterScrollingTheFormOffscreen() = checkKeyboardConnection { scenario ->
+        scenario.onActivity { it.findViewById<ListView>(R.id.itemsList).setSelection(15) }
+        idle()
+        tapField(scenario, R.id.invoiceInput)
+    }
+
+    @Test fun softwareKeyboardStillTypesAfterReturningToTheDraft() = checkKeyboardConnection { scenario ->
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        idle()
+        tapField(scenario, R.id.invoiceInput)
+    }
 }
 

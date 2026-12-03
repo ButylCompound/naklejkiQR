@@ -1,12 +1,11 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
-from datetime import datetime, timedelta
 import json
 import os
 import subprocess
 
 from label_generator import LABEL_SIZES, generate_pdf
-from label_utils import normalize_label_date, numbered_pack_names, validate_label_input, validate_lot_allocations
+from label_utils import factory_date_needs_warning, normalize_label_date, numbered_pack_names, validate_label_input, validate_lot_allocations
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 
@@ -23,11 +22,6 @@ def load_state():
 def save_state(state):
     with open(STATE_FILE, "w") as f:
         json.dump(state, f)
-
-def factory_date_needs_warning(label_date, today=None):
-    today = today or datetime.now().date()
-    entered_date = datetime.strptime(label_date, "%Y-%m-%d %H:%M").date()
-    return entered_date not in (today, today - timedelta(days=1))
 
 def polish_error_message(error):
     message = str(error)
@@ -88,9 +82,15 @@ def get_printers():
                 printers = found
         except Exception:
             pass
+    elif "microsoft" not in os.uname().release.lower():
+        try:
+            output = subprocess.check_output(['lpstat', '-e'], text=True)
+            printers = [name.strip() for name in output.splitlines() if name.strip()]
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            printers = []
     return printers
 
-def print_pdf(pdf_path, printer_name="Zebra ZD421", match_pdf_size=False):
+def print_pdf(pdf_path, printer_name="Zebra ZD421", match_pdf_size=False, label_size=LABEL_SIZES[0]):
     is_wsl = False
     try:
         if "microsoft" in os.uname().release.lower():
@@ -122,7 +122,19 @@ def print_pdf(pdf_path, printer_name="Zebra ZD421", match_pdf_size=False):
         except Exception as e:
             raise Exception(f"Błąd drukowania z WSL: {e}")
     else:
-        raise Exception("Automatyczne drukowanie jest skonfigurowane tylko dla Windows/WSL.")
+        if not printer_name:
+            raise ValueError("Błąd drukowania: wybierz drukarkę skonfigurowaną w CUPS.")
+        media_size = '100x150' if label_size == LABEL_SIZES[1] else '100x60'
+        try:
+            subprocess.run(
+                ['lp', '-d', printer_name, '-o', f'media=Custom.{media_size}mm',
+                 '-o', 'orientation-requested=3', '-o', 'fit-to-page=false', pdf_path],
+                check=True, capture_output=True, text=True,
+            )
+        except FileNotFoundError as error:
+            raise RuntimeError("Błąd drukowania: zainstaluj pakiet cups-client.") from error
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"Błąd drukowania (Linux): {error.stderr.strip()}") from error
 
 class ScrollableForm(ttk.Frame):
     def __init__(self, parent):
@@ -257,14 +269,13 @@ class LotDialog(tk.Toplevel):
 
 
 class App:
-    def __init__(self, root, pack_mode=False):
+    def __init__(self, root, mode="production"):
         self.root = root
-        self.pack_mode = pack_mode
-        if self.pack_mode:
-            self.root.title("Naklejki QR - Generator opakowań")
-        else:
-            self.root.title("Naklejki QR - Generator")
-        height = min(835 if self.pack_mode else 760, self.root.maxsize()[1])
+        self.pack_mode = mode == "packs"
+        self.production_mode = mode == "production"
+        title = {"production": "Produkcja", "office": "Biuro", "packs": "Opakowania"}[mode]
+        self.root.title(f"Naklejki QR - {title}")
+        height = min(835 if self.pack_mode else 685 if self.production_mode else 760, self.root.maxsize()[1])
         self.root.geometry(f"450x{height}")
         
         # Setup clean style
@@ -283,7 +294,7 @@ class App:
         self.form.pack(fill="both", expand=True)
         root = self.form.body
         
-        header_text = "Kreator Naklejek - Opakowania" if self.pack_mode else "Kreator Naklejek"
+        header_text = f"Kreator naklejek - {title}"
         ttk.Label(root, text=header_text, style='Header.TLabel').pack(anchor="center", pady=(0, 20))
         
         ttk.Label(root, text="Nazwa Produktu:").pack(anchor="w", pady=(0, 5))
@@ -312,7 +323,8 @@ class App:
         ttk.Radiobutton(weight_frame, text="kg", variable=self.unit_var, value="kg").pack(side="left", padx=(0, 10))
         ttk.Radiobutton(weight_frame, text="szt.", variable=self.unit_var, value="szt.").pack(side="left")
         
-        ttk.Label(root, text="Inicjały operatora:").pack(anchor="w", pady=(0, 5))
+        operator_label = "Inicjały operatora (wymagane):" if self.production_mode else "Inicjały operatora (opcjonalnie):"
+        ttk.Label(root, text=operator_label).pack(anchor="w", pady=(0, 5))
         def validate_operator(P):
             if len(P) <= 3:
                 return True
@@ -324,9 +336,9 @@ class App:
         self.operator_entry.pack(fill="x", pady=(0, 15))
         
         date_label = (
-            "Własna data (opcjonalnie, format YYYY-MM-DD HH:MM):"
-            if self.pack_mode
-            else "Data i czas (wymagane, format YYYY-MM-DD HH:MM):"
+            "Data i czas (wymagane, format YYYY-MM-DD HH:MM):"
+            if self.production_mode
+            else "Data i czas (opcjonalnie, format YYYY-MM-DD HH:MM):"
         )
         ttk.Label(root, text=date_label).pack(anchor="w", pady=(0, 5))
         self.date_var = tk.StringVar()
@@ -363,15 +375,16 @@ class App:
         self.copies_spinbox = ttk.Spinbox(root, from_=1, to=100, textvariable=self.copies_var, font=('Segoe UI', 12))
         self.copies_spinbox.pack(fill="x", pady=(0, 15))
 
-        ttk.Label(root, text="Rozmiar etykiety:").pack(anchor="w", pady=(0, 5))
-        self.label_size_var = tk.StringVar(value=self.state.get("last_label_size", LABEL_SIZES[0]))
-        ttk.Combobox(
-            root,
-            textvariable=self.label_size_var,
-            values=LABEL_SIZES,
-            state="readonly",
-            font=('Segoe UI', 11),
-        ).pack(fill="x", pady=(0, 15))
+        self.label_size_var = tk.StringVar(value=LABEL_SIZES[0] if self.production_mode else self.state.get("last_label_size", LABEL_SIZES[0]))
+        if not self.production_mode:
+            ttk.Label(root, text="Rozmiar etykiety:").pack(anchor="w", pady=(0, 5))
+            ttk.Combobox(
+                root,
+                textvariable=self.label_size_var,
+                values=LABEL_SIZES,
+                state="readonly",
+                font=('Segoe UI', 11),
+            ).pack(fill="x", pady=(0, 15))
         
         ttk.Label(root, text="Drukarka:").pack(anchor="w", pady=(0, 5))
         self.printer_var = tk.StringVar()
@@ -431,8 +444,11 @@ class App:
         operator = self.operator_var.get().strip()
         date_override = self.date_var.get().strip()
 
-        if not self.pack_mode and not date_override:
+        if self.production_mode and not date_override:
             messagebox.showerror("Błąd", "Data i czas są wymagane!")
+            return
+        if self.production_mode and not operator:
+            messagebox.showerror("Błąd", "Inicjały operatora są wymagane!")
             return
         if not weight:
             messagebox.showerror("Błąd", "Ilość netto jest wymagana!")
@@ -468,7 +484,7 @@ class App:
                 messagebox.showerror("Błąd", "Liczba opakowań musi być dodatnią liczbą całkowitą!")
                 return
 
-        if not self.pack_mode and factory_date_needs_warning(label_date):
+        if self.production_mode and factory_date_needs_warning(label_date):
             confirmed = messagebox.askyesno(
                 "Ostrzeżenie",
                 f"Wprowadzona data ({label_date[:10]}) nie jest dzisiejsza ani wczorajsza.\n\n"
@@ -520,7 +536,7 @@ class App:
                     date_override=label_date,
                     unit=unit,
                     output_stem=output_stem,
-                    label_size=self.label_size_var.get(),
+                    label_size=LABEL_SIZES[0] if self.production_mode else self.label_size_var.get(),
                     **({"lot_number": pack_lots[pack_number - 1], "template_file": "sticker_template_lots.tex"}
                        if pack_lots[pack_number - 1] is not None else {}),
                 )
@@ -534,6 +550,7 @@ class App:
                             pdf_path,
                             printer_name=self.printer_var.get(),
                             match_pdf_size=True,
+                            label_size=LABEL_SIZES[0] if self.production_mode else self.label_size_var.get(),
                         )
                         printed_count += 1
             
@@ -541,7 +558,8 @@ class App:
             self.state["last_product_name"] = prod_name
             self.state["last_operator"] = operator
             self.state["last_printer"] = self.printer_var.get()
-            self.state["last_label_size"] = self.label_size_var.get()
+            if not self.production_mode:
+                self.state["last_label_size"] = self.label_size_var.get()
             if self.pack_mode:
                 self.state["last_pack_count"] = pack_count
             save_state(self.state)

@@ -2,6 +2,7 @@ package pl.almara.inwentaryzacja
 
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import pl.almara.inwentaryzacja.databinding.ActivityRwScanBinding
 
 /**
@@ -34,11 +35,17 @@ class RwScanActivity : BaseScanActivity() {
         rwId = id
         returnOnly = intent.getBooleanExtra(EXTRA_RETURN_ONLY, false)
         val document = RwStore.get(this, rwId)
-        if (document == null || document.number.isNotEmpty()) { finish(); return }
+        if (document == null || document.number.isNotEmpty()) {
+            if (document?.autoApproved == true) autoApprovalFinished() else finish()
+            return
+        }
         scannedCount = document.items.size
         updateCounter()
 
         binding.finishButton.setOnClickListener { finishScanning() }
+        RwStore.autoApprovals.observe(this) {
+            if (!isFinishing && RwStore.get(this, rwId)?.autoApproved == true) autoApprovalFinished()
+        }
 
         startScanning()
     }
@@ -97,6 +104,11 @@ class RwScanActivity : BaseScanActivity() {
             )
         }
         finish()
+    }
+
+    private fun autoApprovalFinished() {
+        Toast.makeText(this, R.string.rw_auto_approved, Toast.LENGTH_SHORT).show()
+        finishScanning()
     }
 
     private fun updateCounter() {

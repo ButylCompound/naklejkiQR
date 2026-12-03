@@ -3,8 +3,11 @@ import json
 import os
 import subprocess
 import sys
+from enum import Enum
+from typing import List, Optional
 
-from label_generator import LatexError, TemplateError, generate_pdf, run_pdflatex
+from label_generator import LABEL_SIZES, LatexError, TemplateError, generate_pdf
+from label_utils import factory_date_needs_warning, normalize_label_date, numbered_pack_names, validate_label_input, validate_lot_allocations
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 
@@ -18,7 +21,17 @@ if sys.platform == 'win32':
 
 app = typer.Typer()
 STATE_FILE = "state.json"
-TEMPLATE_FILE = "sticker_template.tex"
+
+
+class Mode(str, Enum):
+    production = "production"
+    office = "office"
+    packs = "packs"
+
+
+class LabelSize(str, Enum):
+    small = "100x60"
+    large = "100x150"
 
 def safe_print(text, err=False):
     try:
@@ -26,8 +39,6 @@ def safe_print(text, err=False):
     except UnicodeEncodeError:
         typer.echo(str(text).encode('ascii', 'replace').decode('ascii'), err=err)
 
-
-_run_pdflatex = run_pdflatex
 
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -48,11 +59,15 @@ def create(
     printer_name: str = typer.Option("Zebra ZD421", "--printer", "-p", help="Windows printer name for SumatraPDF"),
     date_override: str = typer.Option(None, "--date", "-d", help="Manual date override (e.g., '2023-10-25 12:00:00')"),
     operator: str = typer.Option(None, "--operator", "-o", help="Operator initials (defaults to last used)"),
-    template_file: str = typer.Option("sticker_template.tex", "--template", "-t", help="Template file to use"),
-    unit: str = typer.Option("kg", "--unit", "-u", help="Unit of measure ('kg' or 'szt.')")
+    template_file: Optional[str] = typer.Option(None, "--template", "-t", help="Template file (defaults to the standard or lot template)"),
+    unit: str = typer.Option("kg", "--unit", "-u", help="Unit of measure ('kg' or 'szt.')"),
+    mode: Mode = typer.Option(Mode.office, "--mode", help="Production, office or numbered packs"),
+    size: LabelSize = typer.Option(LabelSize.small, "--size", help="Sticker size in millimetres"),
+    pack_count: Optional[int] = typer.Option(None, "--packs", help="Number of packs; required in packs mode"),
+    lots: List[str] = typer.Option(None, "--lot", help="Lot allocation as LOT:COUNT; repeat for each lot"),
 ):
     """
-    Generate and print a QR code sticker for a product pallet.
+    Generate and print product or numbered pack QR labels.
     """
     state = load_state()
     
@@ -70,14 +85,56 @@ def create(
         raise typer.Exit(code=1)
 
     try:
-        pdf_path = generate_pdf(
+        if mode == Mode.production:
+            if not date_override or not date_override.strip():
+                raise ValueError('Date and time are required in production mode.')
+            if not operator.strip():
+                raise ValueError('Operator initials are required in production mode.')
+            if size != LabelSize.small:
+                raise ValueError('Production mode uses 100x60 mm stickers.')
+        if mode != Mode.packs and (pack_count is not None or lots):
+            raise ValueError('--packs and --lot require --mode packs.')
+        if mode == Mode.packs and (pack_count is None or pack_count < 1):
+            raise ValueError('Packs mode requires --packs with a positive integer.')
+        product_name, weight, unit, operator = validate_label_input(
             product_name,
             weight,
-            operator=operator,
-            date_override=date_override,
-            unit=unit,
-            template_file=template_file,
+            unit,
+            operator,
         )
+        label_date = normalize_label_date(date_override.strip() if date_override else None)
+        label_names = numbered_pack_names(product_name, pack_count) if mode == Mode.packs else [product_name]
+        pack_lots = [None] * len(label_names)
+        if lots:
+            rows = []
+            for value in lots:
+                if ':' not in value:
+                    raise ValueError('Each --lot must use LOT:COUNT, for example LOT-A:3.')
+                rows.append(value.rsplit(':', 1))
+            allocations = validate_lot_allocations(rows, pack_count)
+            pack_lots = [lot for lot, count in allocations for _ in range(count)]
+        if mode == Mode.production and factory_date_needs_warning(label_date):
+            if not typer.confirm(f'Date {label_date[:10]} is neither today nor yesterday. Continue?'):
+                raise typer.Exit(code=1)
+
+        for number, (label_name, lot_number) in enumerate(zip(label_names, pack_lots), 1):
+            pdf_path = generate_pdf(
+                label_name,
+                weight,
+                operator=operator,
+                date_override=label_date,
+                unit=unit,
+                template_file=template_file or ('sticker_template_lots.tex' if lot_number else 'sticker_template.tex'),
+                output_stem=f'output_pack_{number:03d}' if mode == Mode.packs else 'output',
+                label_size=LABEL_SIZES[0] if size == LabelSize.small else LABEL_SIZES[1],
+                **({'lot_number': lot_number} if lot_number is not None else {}),
+            )
+            safe_print(f'PDF successfully generated: {pdf_path}')
+            if print_job:
+                safe_print(f"Sending {copies} copies to printer '{printer_name}'...")
+                for _ in range(copies):
+                    if not _send_to_printer(pdf_path, printer_name):
+                        raise typer.Exit(code=1)
     except (ValueError, TemplateError, LatexError) as error:
         safe_print(f"Error: {error}", err=True)
         raise typer.Exit(code=1)
@@ -85,42 +142,22 @@ def create(
     state["last_product_name"] = product_name
     state["last_operator"] = operator
     save_state(state)
-    safe_print(f"PDF successfully generated: {pdf_path}")
-    
-    if print_job:
-        safe_print(f"Sending {copies} copies to printer '{printer_name}'...")
-        # Check OS environment
-        is_wsl = False
-        try:
-            if "microsoft" in os.uname().release.lower():
-                is_wsl = True
-        except AttributeError:
-            pass
-            
-        is_windows = os.name == 'nt'
-        
-        for _ in range(copies):
-            if is_windows:
-                print_succeeded = _print_windows(pdf_path, printer_name)
-            elif is_wsl:
-                print_succeeded = _print_wsl(pdf_path, printer_name)
-            else:
-                safe_print("Error: Auto-printing is only configured for Windows/WSL with SumatraPDF.", err=True)
-                raise typer.Exit(code=1)
 
-            if not print_succeeded:
-                raise typer.Exit(code=1)
+
+def _send_to_printer(pdf_path, printer_name):
+    if os.name == 'nt':
+        return _print_windows(pdf_path, printer_name)
+    if 'microsoft' in os.uname().release.lower():
+        return _print_wsl(pdf_path, printer_name)
+    safe_print('Error: Auto-printing is only configured for Windows/WSL with SumatraPDF.', err=True)
+    return False
 
 def _print_windows(pdf_path, printer_name):
     import glob
     sumatra_paths = glob.glob("SumatraPDF*.exe")
     sumatra_path = sumatra_paths[0] if sumatra_paths else "SumatraPDF.exe"
     
-    if not os.path.exists(sumatra_path):
-        # Fallback to checking if it's in PATH, though subprocess handles it
-        pass
-        
-    print_cmd = [sumatra_path, "-print-settings", "shrink,landscape", "-print-to", printer_name, "-silent", pdf_path]
+    print_cmd = [sumatra_path, "-print-settings", "shrink,disable-auto-rotation", "-print-to", printer_name, "-silent", pdf_path]
     try:
         subprocess.run(print_cmd, check=True, creationflags=CREATE_NO_WINDOW)
         safe_print("Print job sent successfully!")
@@ -139,7 +176,7 @@ def _print_wsl(pdf_path, printer_name):
         win_path_result = subprocess.run(["wslpath", "-w", pdf_path], capture_output=True, text=True, check=True, creationflags=CREATE_NO_WINDOW)
         win_pdf_path = win_path_result.stdout.strip()
         
-        print_cmd = ["SumatraPDF.exe", "-print-to", printer_name, "-silent", win_pdf_path]
+        print_cmd = ["SumatraPDF.exe", "-print-settings", "shrink,disable-auto-rotation", "-print-to", printer_name, "-silent", win_pdf_path]
         subprocess.run(print_cmd, check=True, creationflags=CREATE_NO_WINDOW)
         safe_print("Print job sent successfully from WSL!")
         return True

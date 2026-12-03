@@ -69,7 +69,7 @@ class PzUiTest {
                 } finally { PzStore.delete(context, doc.id) }
             }
         } finally {
-            if (previous == null) JsonFiles.delete(File(context.filesDir, "material-catalog.json"))
+            if (previous == null) { JsonFiles.delete(File(context.filesDir, "material-catalog.json")); CatalogStore.reload(context) }
             else CatalogStore.replace(context, previous)
         }
     }
@@ -319,7 +319,7 @@ class PzUiTest {
             assertEquals(read, entry.label)
         } finally {
             PzStore.delete(context, doc.id)
-            if (previousCatalog == null) JsonFiles.delete(File(context.filesDir, "material-catalog.json"))
+            if (previousCatalog == null) { JsonFiles.delete(File(context.filesDir, "material-catalog.json")); CatalogStore.reload(context) }
             else CatalogStore.replace(context, previousCatalog)
         }
     }
@@ -439,7 +439,7 @@ class PzUiTest {
             JsonFiles.delete(File(context.filesDir, "pz/" + doc.id + ".json"))
             File(context.filesDir, "pz_pdf/" + doc.id).deleteRecursively()
             JsonFiles.delete(identityFile)
-            if (previousCatalog == null) JsonFiles.delete(File(context.filesDir, "material-catalog.json"))
+            if (previousCatalog == null) { JsonFiles.delete(File(context.filesDir, "material-catalog.json")); CatalogStore.reload(context) }
             else CatalogStore.replace(context, previousCatalog)
             Settings.setReceivers(context, previousNames)
         }

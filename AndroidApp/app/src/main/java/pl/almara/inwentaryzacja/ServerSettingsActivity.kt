@@ -25,7 +25,7 @@ class ServerSettingsActivity : AppCompatActivity() {
             val urls = addresses() ?: return@setOnClickListener
             Settings.setServerUrls(this, urls[0], urls[1])
             if (urls.all { it.isEmpty() }) { refresh(); return@setOnClickListener }
-            val id = SyncScheduler.request(this, replace = true)
+            val id = SyncScheduler.request(this, replace = true, refreshData = true)
             binding.syncProgress.visibility = View.VISIBLE
             binding.connectButton.isEnabled = false
             binding.syncValue.setText(R.string.server_connecting)

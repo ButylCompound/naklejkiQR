@@ -1,7 +1,8 @@
 import pandas as pd
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 import re
+import math
 import unicodedata
 
 
@@ -34,12 +35,41 @@ def find_quantity_column(dataframe, source):
 def parse_number(value, source):
     if pd.isna(value) or value is None:
         raise RuntimeError(f"Nieprawidłowa ilość w {source}: wartość jest pusta")
-    if isinstance(value, (int, float)):
-        return float(value)
-    match = re.search(r'[-+]?\d*\.?\d+', str(value).strip().replace(',', '.'))
-    if not match:
-        raise RuntimeError(f"Nieprawidłowa ilość w {source}: {value!r}")
-    return float(match.group())
+    try:
+        if isinstance(value, (int, float)):
+            result = float(value)
+        else:
+            text = re.sub(r'[ \u00a0\u202f]+', ' ', str(value).strip())
+            match = re.fullmatch(r'([+-]?(?:[0-9][0-9., ]*|[.,][0-9]+)(?:[eE][+-]?[0-9]+)?)\s*(?:[^\W\d_]+\.?)?', text)
+            if not match:
+                raise ValueError()
+            mantissa, exponent = re.fullmatch(r'([^eE]+)([eE][+-]?[0-9]+)?', match[1].strip()).groups()
+            if ' ' in mantissa:
+                if not re.fullmatch(r'[+-]?[0-9]{1,3}(?: [0-9]{3})+(?:[.,][0-9]+)?', mantissa):
+                    raise ValueError()
+                mantissa = mantissa.replace(' ', '')
+            if ',' in mantissa and '.' in mantissa:
+                decimal = ',' if mantissa.rfind(',') > mantissa.rfind('.') else '.'
+                separator = '.' if decimal == ',' else ','
+                integer, fraction = mantissa.rsplit(decimal, 1)
+                if not fraction.isdigit() or not re.fullmatch(r'[+-]?[0-9]{1,3}(?:' + re.escape(separator) + r'[0-9]{3})+', integer):
+                    raise ValueError()
+                mantissa = integer.replace(separator, '') + '.' + fraction
+            elif mantissa.count(',') > 1 or mantissa.count('.') > 1:
+                separator = ',' if ',' in mantissa else '.'
+                if not re.fullmatch(r'[+-]?[0-9]{1,3}(?:' + re.escape(separator) + r'[0-9]{3})+', mantissa):
+                    raise ValueError()
+                mantissa = mantissa.replace(separator, '')
+            else:
+                if not re.fullmatch(r'[+-]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)', mantissa):
+                    raise ValueError()
+                mantissa = mantissa.replace(',', '.')
+            result = float(mantissa + (exponent or ''))
+        if not math.isfinite(result):
+            raise ValueError()
+        return result
+    except (ValueError, OverflowError):
+        raise RuntimeError(f"Nieprawidłowa ilość w {source}: {value!r}") from None
 
 
 def normalize_unit(value):
@@ -52,9 +82,8 @@ def normalize_unit(value):
 def scan_unit(row, quantity_column):
     unit = normalize_unit(row.get('Jednostka', ''))
     if not unit:
-        quantity_text = str(row[quantity_column]).strip().replace(',', '.')
-        suffix = re.sub(r'^[-+]?\d*\.?\d+\s*', '', quantity_text)
-        unit = normalize_unit(suffix)
+        suffix = re.search(r'([^\W\d_]+\.?)\s*$', str(row[quantity_column]).strip())
+        unit = normalize_unit(suffix[1]) if suffix else ''
     if not unit and 'kg' in quantity_column.lower():
         unit = 'kg'
     return unit
@@ -69,15 +98,18 @@ def read_csv_report(csv_path):
         raise RuntimeError(f"Błąd podczas wczytywania pliku CSV ({csv_path}): {error}") from error
 
 
-def reconcile_inventory(excel_path, csv_path, excel_sheet='palety'):
+def reconcile_inventory(excel_path, csv_path, excel_sheet='palety', loose_matching=False):
     """
     Porównuje raport z inwentaryzacji (CSV) z danymi z systemu kontroli jakości (Excel).
-    
+
+    Przy loose_matching nazwy są porównywane bez wielkości liter i nadmiarowych spacji,
+    a skany bez pary są dopasowywane po samej dacie naklejki i wadze (kategoria 'inna_nazwa').
+
     Zwraca słownik z wynikami:
     {
-        'summary': {'total_expected': int, 'total_scanned': int, 'matched': int, 'missing': int, 'surplus': int},
-        'records': list of dicts, gdzie każdy dict to:
-            {'Lp': int, 'Produkt': str, 'Waga (kg)': float, 'Data': str, 'Status': str, 'Kategoria': str}
+        'summary': {'total_expected', 'total_scanned', 'matched', 'renamed', 'missing', 'surplus'},
+        'records': list of dicts:
+            {'Lp', 'Alejka', 'ID', 'Produkt', 'Ilość', 'Data', 'Status', 'Kategoria'}
     }
     """
     try:
@@ -171,61 +203,65 @@ def reconcile_inventory(excel_path, csv_path, excel_sheet='palety'):
     ex_list = df_ex_expected.to_dict('records')
     csv_list = df_csv.to_dict('records')
 
-    # Budowanie słownika dla szybkiego parowania 1-do-1
-    ex_pool = defaultdict(list)
-    for idx, r in enumerate(ex_list):
-        key = (r['prod_norm'], r['waga_norm'], r['date_norm'])
-        ex_pool[key].append(idx)
+    name_key = (lambda name: ' '.join(name.split()).casefold()) if loose_matching else (lambda name: name)
 
-    matched_ex_indices = set()
+    def pair(key_of, csv_indices, ex_indices):
+        pool = defaultdict(list)
+        for idx in ex_indices:
+            pool[key_of(ex_list[idx])].append(idx)
+        return {ci: pool[key_of(csv_list[ci])].pop(0) for ci in csv_indices if pool.get(key_of(csv_list[ci]))}
+
+    # Parowanie 1-do-1: najpierw po nazwie, wadze i dacie, potem (opcjonalnie) po samej wadze i dacie
+    exact = pair(lambda r: (name_key(r['prod_norm']), r['waga_norm'], r['date_norm']), range(len(csv_list)), range(len(ex_list)))
+    renamed = {}
+    if loose_matching:
+        used = set(exact.values())
+        renamed = pair(
+            lambda r: (r['waga_norm'], r['date_norm']),
+            [ci for ci in range(len(csv_list)) if ci not in exact],
+            [idx for idx in range(len(ex_list)) if idx not in used],
+        )
+    matched_ex_indices = set(exact.values()) | set(renamed.values())
+    sticker_counts = Counter((r['waga_norm'], r['date_norm']) for r in csv_list)
+
     records = []
-    
+
     # 1. Przetwarzanie skanów z magazynu (zgodne oraz nadwyżki)
-    for csv_r in csv_list:
-        key = (csv_r['prod_norm'], csv_r['waga_norm'], csv_r['date_norm'])
-        prod_val = csv_r['prod_norm']
-        ilosc_val = format_qty(csv_r['waga_norm'])
-        data_val = csv_r['date_norm'] if csv_r['date_norm'] else str(csv_r.get('Data naklejki', '')).strip()
+    for ci, csv_r in enumerate(csv_list):
         alejka_val = str(csv_r.get('Alejka', '')).strip()
         if alejka_val.lower() == 'nan': alejka_val = ''
-        
-        if key in ex_pool and len(ex_pool[key]) > 0:
-            match_idx = ex_pool[key].pop(0)
-            matched_ex_indices.add(match_idx)
-            records.append({
-                'Alejka': alejka_val,
-                'ID': csv_r['ID'],
-                'Produkt': prod_val,
-                'Ilość': ilosc_val,
-                'Data': data_val,
-                'Status': '🟢 Zgodna',
-                'Kategoria': 'zgodne',
-                'Excel_Row': ex_list[match_idx]['Excel_Row']
-            })
+        prod_val = csv_r['prod_norm']
+        if ci in exact:
+            status, category = '🟢 Zgodna', 'zgodne'
+        elif ci in renamed:
+            status, category = '🟠 Zgodna – inna nazwa', 'inna_nazwa'
+            prod_val = f"{prod_val} (arkusz: {ex_list[renamed[ci]]['prod_norm']})"
+        elif sticker_counts[(csv_r['waga_norm'], csv_r['date_norm'])] > 1:
+            status, category = '🟡 Nadwyżka – duplikat skanu', 'nadwyzka'
         else:
-            # Nadwyżka (zeskanowane na magazynie, ale brak w systemie lub status Wydana)
-            records.append({
-                'Alejka': alejka_val,
-                'ID': csv_r['ID'],
-                'Produkt': prod_val,
-                'Ilość': ilosc_val,
-                'Data': data_val,
-                'Status': '🟡 Nadwyżka',
-                'Kategoria': 'nadwyzka'
-            })
+            # Zeskanowane na magazynie, ale brak w systemie lub status Wydana
+            status, category = '🟡 Nadwyżka', 'nadwyzka'
+        records.append({
+            'Alejka': alejka_val,
+            'ID': csv_r['ID'],
+            'Produkt': prod_val,
+            'Ilość': format_qty(csv_r['waga_norm']),
+            'Data': csv_r['date_norm'],
+            'Status': status,
+            'Kategoria': category,
+        })
 
     # 2. Przetwarzanie pozycji z Excela, które nie zostały zeskanowane (brakujące)
     for idx, ex_r in enumerate(ex_list):
         if idx not in matched_ex_indices:
-            prod_val = ex_r['prod_norm']
-            ilosc_val = format_qty(ex_r['waga_norm'])
-            data_val = ex_r['date_norm']
-                
+            # Alejka oczekiwana według arkusza (kolumna 'alejka' z poprzedniej inwentaryzacji)
+            alejka = ex_r.get('alejka')
             records.append({
-                'Produkt': prod_val,
+                'Alejka': '' if pd.isna(alejka) else str(format_qty(alejka)).strip(),
+                'Produkt': ex_r['prod_norm'],
                 'ID': '',
-                'Ilość': ilosc_val,
-                'Data': data_val,
+                'Ilość': format_qty(ex_r['waga_norm']),
+                'Data': ex_r['date_norm'],
                 'Status': '🔴 Brak w skanach',
                 'Kategoria': 'brakujace'
             })
@@ -238,7 +274,8 @@ def reconcile_inventory(excel_path, csv_path, excel_sheet='palety'):
     summary = {
         'total_expected': len(ex_list),
         'total_scanned': len(csv_list),
-        'matched': len(matched_ex_indices),
+        'matched': len(exact),
+        'renamed': len(renamed),
         'missing': len(ex_list) - len(matched_ex_indices),
         'surplus': len(csv_list) - len(matched_ex_indices)
     }
@@ -309,8 +346,13 @@ def reconcile_raw_materials(excel_path, csv_path, excel_sheet='Stan magazynowy s
     df_csv = df_csv.dropna(subset=['Produkt'])
 
     import difflib
-    
+
+    def word_key(s):
+        # Te same słowa w innej kolejności ("BB MCC 2S" i "MCC 2S BB") dają ten sam klucz
+        return ''.join(sorted(norm(word) for word in str(s).split()))
+
     unmatched_scans = {}
+    ambiguous_scans = {}
     totals_by_unit = defaultdict(float)
 
     def add_scan(target, row, quantity, unit):
@@ -318,7 +360,10 @@ def reconcile_raw_materials(excel_path, csv_path, excel_sheet='Stan magazynowy s
         if row['ID']:
             target['IDs'].append(row['ID'])
 
-    ex_list_for_matching = [{'Name': v['Name'], 'NormName': k} for k, v in ex_items.items()]
+    def scan_group(groups, key, name):
+        return groups.setdefault(key, {'Name': name, 'ExpectedQty': 0.0, 'ScannedByUnit': defaultdict(float), 'IDs': []})
+
+    ex_by_words = {word_key(v['Name']): k for k, v in ex_items.items()}
 
     for _, row in df_csv.iterrows():
         name = str(row.get('Produkt', '')).strip()
@@ -326,53 +371,42 @@ def reconcile_raw_materials(excel_path, csv_path, excel_sheet='Stan magazynowy s
         qty = parse_number(row.get(ilosc_col), f"raporcie CSV, wiersz {row.name + 2}")
         unit = scan_unit(row, ilosc_col)
         totals_by_unit[unit] += qty
-        
+
+        # Numer opakowania z naklejki ("CROSIL (7)") nie jest częścią nazwy materiału
+        name = re.sub(r'\s*\(\d+\)$', '', name)
         c_norm = norm(name) or name.casefold()
 
         # Dokładna zgodność ma zawsze pierwszeństwo przed dopasowaniem
         # przybliżonym. Inaczej krótsza nazwa mogła przegrać remis z dłuższą,
         # np. "P1M22 ..." z "P1M22 ... poza tolerancją".
-        if c_norm in ex_items:
-            add_scan(ex_items[c_norm], row, qty, unit)
+        exact = c_norm if c_norm in ex_items else ex_by_words.get(word_key(name))
+        if exact:
+            add_scan(ex_items[exact], row, qty, unit)
             continue
 
+        # Dopasowanie przybliżone: wspólne fragmenty o długości co najmniej 3 znaków muszą pokryć
+        # co najmniej 80% krótszej nazwy. Luźne litery rozsiane po długiej nazwie się nie liczą.
         candidates = []
-        for e in ex_list_for_matching:
-            e_norm = e['NormName']
+        for e_norm in ex_items:
             if len(c_norm) < 3 or len(e_norm) < 3:
                 continue
-            
-            sm = difflib.SequenceMatcher(None, c_norm, e_norm)
-            match_len = sum(b.size for b in sm.get_matching_blocks())
-            
-            # Wskaźnik: jak duża część "krótszego" słowa zawiera się w "dłuższym"
-            score = match_len / min(len(c_norm), len(e_norm))
-            
+            blocks = difflib.SequenceMatcher(None, c_norm, e_norm).get_matching_blocks()
+            score = sum(b.size for b in blocks if b.size >= 3) / min(len(c_norm), len(e_norm))
             if score >= 0.80:
-                candidates.append({
-                    'NormName': e_norm,
-                    'Score': score,
-                    'Len': len(e_norm),
-                    'LengthDelta': abs(len(c_norm) - len(e_norm))
-                })
-                
-        if candidates:
-            best_match = max(
-                candidates,
-                key=lambda x: (x['Score'], -x['LengthDelta'], -x['Len'])
-            )
-            best_match_norm = best_match['NormName']
-            add_scan(ex_items[best_match_norm], row, qty, unit)
+                candidates.append(((score, -abs(len(c_norm) - len(e_norm))), e_norm))
+
+        candidates.sort(reverse=True)
+        if not candidates:
+            add_scan(scan_group(unmatched_scans, c_norm, name + ' (Brak w bazie)'), row, qty, unit)
+        elif len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
+            # Remis: nazwa pasuje równie dobrze do kilku materiałów, więc nie zgadujemy
+            names = ' / '.join(ex_items[e]['Name'] for rank, e in candidates if rank == candidates[0][0])
+            add_scan(scan_group(ambiguous_scans, c_norm, f"{name} (pasuje do: {names})"), row, qty, unit)
         else:
-            if c_norm not in unmatched_scans:
-                unmatched_scans[c_norm] = {
-                    'Name': name + ' (Brak w bazie)', 'ExpectedQty': 0.0,
-                    'ScannedByUnit': defaultdict(float), 'IDs': [],
-                }
-            add_scan(unmatched_scans[c_norm], row, qty, unit)
+            add_scan(ex_items[candidates[0][1]], row, qty, unit)
 
     records = []
-    for name, item in {**ex_items, **unmatched_scans}.items():
+    for name, item in {**ex_items, **unmatched_scans, **ambiguous_scans}.items():
         by_unit = item['ScannedByUnit']
         mixed = len(by_unit) > 1
         scanned = next(iter(by_unit.values()), 0.0)
@@ -384,6 +418,9 @@ def reconcile_raw_materials(excel_path, csv_path, excel_sheet='Stan magazynowy s
             status = '⚠ Różne jednostki — sprawdź w Excelu'
             category = 'weryfikacja'
             scanned = ', '.join(f"{format_qty(qty)} {unit or '(brak jednostki)'}" for unit, qty in by_unit.items())
+        elif name in ambiguous_scans:
+            diff = ''
+            status, category = '⚠ Niejednoznaczna nazwa — sprawdź', 'weryfikacja'
         else:
             diff = scanned - item['ExpectedQty']
             if name in unmatched_scans:
@@ -423,9 +460,3 @@ def reconcile_raw_materials(excel_path, csv_path, excel_sheet='Stan magazynowy s
         'review_groups': sum(record['Kategoria'] == 'weryfikacja' for record in records),
     }
     return {'summary': summary, 'records': records}
-
-if __name__ == '__main__':
-    # Szybki test modułu
-    res = reconcile_inventory('arkusz kontroli jakosci.xlsx', 'inwentaryzacja_Inwentaryzacja_2026-07-22.csv')
-    print("Test podsumowania:", res['summary'])
-    print("Przykładowe rekordy:", res['records'][:3])

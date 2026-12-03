@@ -23,8 +23,8 @@ Return HTTP 200, `Content-Type: application/json`, `Cache-Control: no-store`:
 ```json
 {
   "update": {
-    "versionCode": 17,
-    "versionName": "1.16",
+    "versionCode": 20,
+    "versionName": "1.19",
     "sizeBytes": 34567890,
     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   }
@@ -97,3 +97,32 @@ Published the production-signed scanner APK with the PZ email action using the s
 The 98 unit tests and release lint passed. Two focused Android tests passed, including actual PDF access by a receiving app with a different UID. The test-only receiving activity is excluded from the production APK. Package identity and certificate match 1.15; v1/v2/v3 signatures and 16 KB alignment passed. APK size: 71,011,541 bytes. SHA-256: `0dfedc46d3eca4cc701ef94599528bda3a12471430ac2c233124474f6870386f`. Download path: `/materials/app-updates/17/0dfedc46d3eca4cc701ef94599528bda3a12471430ac2c233124474f6870386f.apk`.
 
 Published through Tailscale because the workstation could not reach the LAN address. Full APK hashes matched through Tailscale from the workstation and through the LAN root from the server itself. The short `/materials/app.apk` route serves this release, and 1.15 remains downloadable. Staging and previous feed metadata are in `/home/kamil/serverapi-deploy/scanner-1.16-0dfedc46d3ec/`.
+
+
+## Android release 1.17 (code 18, 2026-11-12)
+
+Published the selected code-review fixes: disabled Android automatic backup and device transfer; corrected recovery pagination, corrupt-JSON handling, PZ numbering after state loss, and equivalent PZ recovery. Inventory sessions now append to transactional SQLite storage and migrate existing JSON sessions. Catalogue and rule objects are reused until startup, manual refresh, or reconnection. Inventory write/export errors and finalized RW print/share errors are guarded. Finalized RW PDFs are cached, and numbered alleys are limited to 999. Hidden label IDs remain display-only.
+
+The 98 Android unit tests and release lint passed. The changes also passed 58 emulator tests before release packaging, including migration, rollback, recovery, camera, approval, catalogue and sharing checks. Package identity and signing certificate match 1.16; v1/v2/v3 signatures and 16 KB alignment passed. The final compiled release manifest disables backup and includes both backup-exclusion resources. APK size: 71,011,653 bytes. SHA-256: `2d6727dc6df8cb9cc612b84b1451a61d6498db9748a8c37856ff6fb002925167`. Download path: `/materials/app-updates/18/2d6727dc6df8cb9cc612b84b1451a61d6498db9748a8c37856ff6fb002925167.apk`.
+
+Full APK downloads matched the published size and SHA-256 over LAN and Tailscale. The short `/materials/app.apk` route serves 1.17, and 1.16 remains downloadable. Staging and previous feed metadata are in `/home/kamil/serverapi-deploy/scanner-1.17-2d6727dc6df8/`. No server restart was needed. Install over the existing production app to retain local data; uninstalling clears local data and Android will no longer restore it automatically.
+
+
+## Android release 1.18 (code 19, 2026-11-20)
+
+Published the PZ keyboard fix. The detail screen updates its existing rows adapter instead of replacing it, and leaves unchanged invoice and delivery-comment text intact. This preserves editing across grouping changes and returning to a draft.
+
+Before the fix, the emulator reproduced lost focus after returning to a draft and a visible keyboard that could no longer commit text after changing grouping. All 13 focused emulator tests passed after the fix, including the keyboard connection, scrolling, form persistence, selection and approval checks. The 98 unit tests and release lint passed. The test keyboard is included only in the instrumentation APK and is absent from production.
+
+Package identity and signing certificate match 1.17; v1/v2/v3 signatures and 16 KB alignment passed. APK size: 71,011,653 bytes. SHA-256: `944802f749ee59a6af60e3a83e6438dbe083f487d3c18efab80dde49cdab0216`. Download path: `/materials/app-updates/19/944802f749ee59a6af60e3a83e6438dbe083f487d3c18efab80dde49cdab0216.apk`.
+
+Full downloads matched the published size and SHA-256 over LAN and Tailscale. The short `/materials/app.apk` route serves 1.18, and 1.17 remains downloadable. Staging and previous feed metadata are in `/home/kamil/serverapi-deploy/scanner-1.18-944802f749ee/`. No server restart was needed. Installing over the existing production app preserves local data.
+
+
+## Android release 1.19 (code 20, 2026-12-03)
+
+PZ and RW ask for confirmation before opening email once the server has acknowledged receipt of the PDF. **Zatwierdź RW** locks the RW and starts its upload. **Drukuj** and **Wyślij PDF** become available after the approval and initial upload check. Complete overdue RWs are approved automatically and their PDFs are included in server backups. See the [RW backup contract](device-recovery.md#finalized-rw-backup).
+
+Android unit tests, release lint, and the focused PZ/RW confirmation and PDF attachment tests passed. The package and production signing certificate match 1.18. Signature schemes v1/v2/v3 and 16 KB alignment passed. APK size is 71,032,212 bytes. SHA-256 is `919b742ece368461807dfa4b34237aeb2e42c292073fd3944816d74ffd5f736a`. The immutable download path is `/materials/app-updates/20/919b742ece368461807dfa4b34237aeb2e42c292073fd3944816d74ffd5f736a.apk`.
+
+Downloads matched the published size and checksum over LAN and Tailscale. The short `/materials/app.apk` route serves 1.19 and 1.18 remains available. Phones with a local 1.19 test build already installed can install this APK manually over that build. The in-app updater offers versions with a higher version code.

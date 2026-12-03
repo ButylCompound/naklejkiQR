@@ -198,9 +198,23 @@ class LabelRules private constructor(val json: JSONObject, val updatedAt: String
 
 object LabelRuleStore {
     private fun file(context: Context) = File(context.filesDir, "label-rules.json")
+    private val cache = mutableMapOf<String, LabelRules>()
+
     @Synchronized
-    fun get(context: Context): LabelRules = LabelRules.parse(JsonFiles.read(file(context))
-        ?: JSONObject(context.assets.open("label-rules.json").bufferedReader().use { it.readText() }))
+    fun get(context: Context): LabelRules = cache.getOrPut(file(context).absolutePath) {
+        JsonFiles.read(file(context), LabelRules::parse)
+            ?: LabelRules.parse(JSONObject(context.assets.open("label-rules.json").bufferedReader().use { it.readText() }))
+    }
+
     @Synchronized
-    fun replace(context: Context, rules: LabelRules) = JsonFiles.write(file(context), rules.json)
+    fun reload(context: Context): LabelRules {
+        cache.remove(file(context).absolutePath)
+        return get(context)
+    }
+
+    @Synchronized
+    fun replace(context: Context, rules: LabelRules) {
+        JsonFiles.write(file(context), rules.json)
+        cache[file(context).absolutePath] = rules
+    }
 }

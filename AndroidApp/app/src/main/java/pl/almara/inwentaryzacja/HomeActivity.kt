@@ -28,5 +28,6 @@ class HomeActivity : AppCompatActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         SyncScheduler.start(this)
+        RwAutoApprovalWorker.schedule(this)
     }
 }
