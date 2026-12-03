@@ -1,3 +1,4 @@
+# Pliki kompilacji i ustawienia lokalne
 .gradle/
 build/
 app/build/
@@ -11,5 +12,7 @@ captures/
 # Klucz podpisujący i hasła — NIGDY nie commitować
 keystore/
 keystore.properties
+
+# Lokalne kopie i wydania
 backups/
 releases/

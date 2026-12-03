@@ -19,9 +19,11 @@ Inwentaryzacja/input/
 Inwentaryzacja/output/
 .venv_path.txt
 
-
+# Lokalne instrukcje i materiały
 STYLE_GUIDE.md
 PZ_PLAN.md
+
+# Lokalne próbki i eksporty
 temp_samplelabels/*
 *.pdf
 *.docx

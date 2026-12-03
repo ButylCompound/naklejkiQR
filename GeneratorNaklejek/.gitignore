@@ -1,7 +1,10 @@
+# Środowisko, pamięć podręczna i stan aplikacji
 .venv/
 .venv_path.txt
 __pycache__/
 state.json
+
+# Wygenerowane etykiety i kody QR
 output.pdf
 output.tex
 output.aux
@@ -13,6 +16,8 @@ output_pack_*.aux
 output_pack_*.log
 current_qr.png
 *_qr.png
+
+# Pamięć podręczna Pythona
 *.pyc
 
 # PyInstaller & Build artifacts
@@ -27,8 +32,11 @@ do_wydruku.csv
 ~$*.xlsx
 *.xlsx
 
+# Lokalne instrukcje i materiały
 STYLE_GUIDE.md
 PZ_PLAN.md
+
+# Lokalne próbki i eksporty
 temp_samplelabels/*
 *.pdf
 *.docx
