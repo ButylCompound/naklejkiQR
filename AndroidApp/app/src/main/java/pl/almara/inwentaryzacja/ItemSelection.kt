@@ -15,12 +15,12 @@ class ItemSelection(
     private val selected = restored.toMutableSet()
     private var mode: ActionMode? = null
     val active: Boolean get() = selected.isNotEmpty()
-    fun contains(item: ScanItem): Boolean = item.sourceKey in selected
+    fun contains(item: ScanItem): Boolean = item.selectionKey in selected
     fun contains(key: String): Boolean = key in selected
     fun saved(): ArrayList<String> = ArrayList(selected)
 
     fun toggle(item: ScanItem) {
-        toggle(item.sourceKey)
+        toggle(item.selectionKey)
     }
 
     fun toggle(key: String) {
@@ -29,7 +29,7 @@ class ItemSelection(
     }
 
     fun retain(items: List<ScanItem>) {
-        retainKeys(items.map { it.sourceKey }.toSet())
+        retainKeys(items.map { it.selectionKey }.toSet())
     }
 
     fun retainKeys(keys: Set<String>) {

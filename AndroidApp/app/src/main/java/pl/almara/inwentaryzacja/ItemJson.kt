@@ -16,6 +16,7 @@ object ItemJson {
         put("alley", item.alley)
         put("labelId", item.labelId)
         if (item.lot.isNotEmpty()) put("lot", item.lot)
+        item.inventoryRowId?.let { put("inventoryRowId", it) }
     }
 
     fun fromJson(o: JSONObject): ScanItem = ScanItem(
@@ -28,6 +29,7 @@ object ItemJson {
         raw = o.optString("raw"),
         alley = o.optString("alley", "1"),
         labelId = o.optString("labelId"),
-        lot = o.optString("lot")
+        lot = o.optString("lot"),
+        inventoryRowId = if (o.isNull("inventoryRowId")) null else o.getString("inventoryRowId")
     )
 }

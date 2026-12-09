@@ -47,7 +47,7 @@ class MaterialScanningBehaviorTest {
         val kg = scan("500kg")
         val pieces = scan("20 szt.")
         val first = PalletExpansion.expand(kg, 1)
-        val more = PalletExpansion.expand(pieces, 1, first)
+        val more = PalletExpansion.expand(pieces, 1)
         assertEquals("500 kg  •  20 szt.", Format.totals(first + more))
         assertEquals(2, (first + more).map { it.key }.toSet().size)
         assertTrue(PalletExpansion.matching(pieces, first).isEmpty())
@@ -70,11 +70,11 @@ class MaterialScanningBehaviorTest {
         val existing = PalletExpansion.expand(first, 2) + PalletExpansion.expand(second, 3)
         assertEquals(2, PalletExpansion.matching(first, existing).size)
         assertEquals(3, PalletExpansion.matching(second, existing).size)
-        val more = PalletExpansion.expand(first.copy(product = "Materiał (20)"), 1, existing).single()
-        assertEquals("Materiał (3)", more.product)
+        val more = PalletExpansion.expand(first.copy(product = "Materiał (20)"), 1).single()
+        assertEquals("Materiał (20)", more.product)
         assertEquals("0001", more.lot)
         assertEquals(first.sourceKey, first.copy(quantity = 10.0).sourceKey)
         assertTrue(first.sourceKey != second.copy(quantity = 10.0).sourceKey)
-        assertEquals(5, existing.map { it.sourceKey }.toSet().size)
+        assertEquals(5, existing.map { it.selectionKey }.toSet().size)
     }
 }

@@ -66,7 +66,7 @@ class ScanActivity : BaseScanActivity() {
             feedback(error = true)
             return
         }
-        if (rawMaterials) promptPallets(item) else addSingle(item)
+        if (rawMaterials) promptPallets(item.copy(raw = raw)) else addSingle(item)
     }
 
     private fun addSingle(item: ScanItem) {
@@ -96,22 +96,20 @@ class ScanActivity : BaseScanActivity() {
     private fun promptPallets(item: ScanItem) {
         pauseScanning()
         try {
-            val base = PalletName.base(item.product)
             val existing = SessionStore.getSession(this, sessionId)?.items.orEmpty()
             PalletPrompt.show(
                 context = this,
                 item = item,
                 existingCount = PalletExpansion.matching(item, existing).size,
-                onOk = { count -> addPallets(item, base, count) },
+                onOk = { count -> addPallets(item, count) },
                 onCancel = { resumeScanning() }
             )
         } catch (error: Exception) { PzUi.error(this, error); resumeScanning() }
     }
 
-    private fun addPallets(item: ScanItem, base: String, count: Int) {
+    private fun addPallets(item: ScanItem, count: Int) {
         try {
-            val existing = SessionStore.getSession(this, sessionId)?.items.orEmpty()
-            val added = SessionStore.addItems(this, sessionId, PalletExpansion.expand(item, count, existing))
+            val added = SessionStore.addItems(this, sessionId, PalletExpansion.expand(item, count))
             if (added == null) {
                 showStatus(getString(R.string.status_session_missing), R.color.status_error)
                 feedback(error = true)
@@ -119,13 +117,8 @@ class ScanActivity : BaseScanActivity() {
             }
             scannedCount += added
             updateCounter()
-            if (added > 0) {
-                showStatus(getString(R.string.status_pallets_added, base, added), R.color.status_ok)
-                feedback(error = false)
-            } else {
-                showStatus(getString(R.string.status_pallets_dup, base), R.color.status_warn)
-                feedback(error = true)
-            }
+            showStatus(getString(R.string.status_pallets_added, item.product, added), R.color.status_ok)
+            feedback(error = false)
         } catch (error: Exception) { PzUi.error(this, error) }
         finally { resumeScanning() }
     }

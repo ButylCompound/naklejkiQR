@@ -61,10 +61,7 @@
       "additionalProperties": false,
       "required": [
         "id",
-        "name",
-        "type",
-        "group",
-        "suppliers"
+        "name"
       ],
       "properties": {
         "id": {
@@ -73,20 +70,8 @@
         },
         "name": {
           "type": "string",
-          "minLength": 1
-        },
-        "type": {
-          "type": "string"
-        },
-        "group": {
-          "type": "string"
-        },
-        "suppliers": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          }
+          "minLength": 1,
+          "maxLength": 200
         }
       }
     },
@@ -95,17 +80,35 @@
       "additionalProperties": false,
       "required": [
         "updatedAt",
-        "materials"
+        "products",
+        "materials",
+        "suppliers"
       ],
       "properties": {
         "updatedAt": {
           "type": "string",
           "format": "date-time"
         },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
         "materials": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/material"
+          }
+        },
+        "suppliers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
           }
         }
       }

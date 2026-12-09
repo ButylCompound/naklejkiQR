@@ -6,13 +6,11 @@ import org.json.JSONObject
 import java.io.File
 import java.time.OffsetDateTime
 
-data class CatalogMaterial(val id: String, val name: String, val type: String, val group: String, val suppliers: List<String>) {
-    override fun toString(): String = listOf(name, type, group).filter { it.isNotBlank() }.joinToString(" · ")
+data class CatalogMaterial(val id: String, val name: String) {
+    override fun toString(): String = name
 }
 
-data class MaterialCatalog(val updatedAt: String, val materials: List<CatalogMaterial>) {
-    val suppliers: List<String> get() = materials.flatMap { it.suppliers }.distinct().sorted()
-
+data class MaterialCatalog(val updatedAt: String, val materials: List<CatalogMaterial>, val suppliers: List<String> = emptyList()) {
     companion object {
         fun parse(value: JSONObject): MaterialCatalog {
             val updatedAt = value.getString("updatedAt")
@@ -20,14 +18,13 @@ data class MaterialCatalog(val updatedAt: String, val materials: List<CatalogMat
             val rows = value.getJSONArray("materials")
             val materials = (0 until rows.length()).map { index ->
                 val item = rows.getJSONObject(index)
-                val suppliers = item.getJSONArray("suppliers")
-                CatalogMaterial(item.getString("id").trim(), item.getString("name").trim(),
-                    item.getString("type").trim(), item.getString("group").trim(),
-                    (0 until suppliers.length()).map { suppliers.getString(it).trim() }.filter { it.isNotEmpty() }.distinct())
+                CatalogMaterial(item.getString("id").trim(), item.getString("name").trim())
             }
             require(materials.all { it.id.isNotEmpty() && it.name.isNotEmpty() })
             require(materials.map { it.id }.distinct().size == materials.size)
-            return MaterialCatalog(updatedAt, materials)
+            val names = value.getJSONArray("suppliers")
+            val suppliers = (0 until names.length()).map { names.getString(it).trim() }.filter { it.isNotEmpty() }.distinct()
+            return MaterialCatalog(updatedAt, materials, suppliers)
         }
     }
 
@@ -49,9 +46,8 @@ data class MaterialCatalog(val updatedAt: String, val materials: List<CatalogMat
     }
 
     fun json(): JSONObject = JSONObject().put("updatedAt", updatedAt).put("materials", JSONArray().apply {
-        materials.forEach { row -> put(JSONObject().put("id", row.id).put("name", row.name)
-            .put("type", row.type).put("group", row.group).put("suppliers", JSONArray(row.suppliers))) }
-    })
+        materials.forEach { row -> put(JSONObject().put("id", row.id).put("name", row.name)) }
+    }).put("suppliers", JSONArray(suppliers))
 }
 
 internal fun materialName(value: String): String = value.trim().replace(Regex("\\s+"), " ").lowercase(java.util.Locale.ROOT)

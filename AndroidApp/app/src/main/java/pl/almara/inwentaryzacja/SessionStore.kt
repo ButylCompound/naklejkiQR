@@ -59,8 +59,8 @@ object SessionStore {
                     db.compileStatement("INSERT INTO scans VALUES (?, ?, ?, ?)").use { insert ->
                         for (item in session.items) {
                             insert.bindString(1, session.id)
-                            insert.bindString(2, item.key)
-                            insert.bindString(3, item.sourceKey)
+                            insert.bindString(2, item.inventoryRowId ?: item.key)
+                            insert.bindString(3, item.selectionKey)
                             insert.bindString(4, ItemJson.toJson(item).toString())
                             insert.executeInsert()
                         }
@@ -124,12 +124,13 @@ object SessionStore {
             var added = 0
             db.compileStatement("INSERT INTO scans VALUES (?, ?, ?, ?)").use { insert ->
                 for (item in items) {
+                    val storedKey = item.inventoryRowId ?: item.key
                     val duplicate = DatabaseUtils.longForQuery(db,
-                        "SELECT EXISTS(SELECT 1 FROM scans WHERE session_id=? AND item_key=?)", arrayOf(sessionId, item.key)) != 0L
+                        "SELECT EXISTS(SELECT 1 FROM scans WHERE session_id=? AND item_key=?)", arrayOf(sessionId, storedKey)) != 0L
                     if (duplicate) continue
                     insert.bindString(1, sessionId)
-                    insert.bindString(2, item.key)
-                    insert.bindString(3, item.sourceKey)
+                    insert.bindString(2, storedKey)
+                    insert.bindString(3, item.selectionKey)
                     insert.bindString(4, ItemJson.toJson(item).toString())
                     insert.executeInsert()
                     added++

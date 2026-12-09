@@ -88,6 +88,27 @@ class ReviewFixesUiTest {
         }
     }
 
+    @Test fun rawMaterialScanShowsThePrintedNameAndSavesTheCompleteLabel() {
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.CAMERA)
+        val session = SessionStore.createSession(context, "Raw scan " + UUID.randomUUID(), Session.TYPE_RAW)!!
+        val raw = "PA 6 (7) | 25 kg | 2026-11-10 08:00 | JK | abcdefgh | LOT1"
+        try {
+            ActivityScenario.launch<ScanActivity>(Intent(context, ScanActivity::class.java)
+                .putExtra(ScanActivity.EXTRA_SESSION_ID, session.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use { scenario ->
+                scenario.onActivity { scan(it, raw) }
+                assertEquals("PA 6 (7)", dialogNode("PA 6 (7)").text.toString())
+                assertTrue(dialogNode(context.getString(R.string.add_pallet_count, 1))
+                    .performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                instrumentation.waitForIdleSync()
+                val saved = SessionStore.getSession(context, session.id)!!.items.single()
+                assertEquals("PA 6 (7)", saved.product)
+                assertEquals(raw, saved.raw)
+            }
+        } finally {
+            SessionStore.deleteSession(context, session.id)
+        }
+    }
+
     @Test fun finalizedRwPrintAndShareFailuresStayOnTheDetailScreen() {
         val identityFile = File(context.noBackupFilesDir, "document-numbering.json")
         val previousIdentity = JsonFiles.read(identityFile)
@@ -214,8 +235,9 @@ class ReviewFixesUiTest {
         }
     }
 
-    private fun dialogNode(text: Int): AccessibilityNodeInfo {
-        val label = context.getString(text)
+    private fun dialogNode(text: Int): AccessibilityNodeInfo = dialogNode(context.getString(text))
+
+    private fun dialogNode(label: String): AccessibilityNodeInfo {
         val deadline = SystemClock.elapsedRealtime() + 15_000
         while (SystemClock.elapsedRealtime() < deadline) {
             instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)

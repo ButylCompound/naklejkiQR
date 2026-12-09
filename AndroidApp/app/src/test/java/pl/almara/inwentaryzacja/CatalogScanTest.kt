@@ -5,7 +5,7 @@ import org.junit.Test
 
 class CatalogScanTest {
     private fun catalog(vararg names: String) = MaterialCatalog("2026-11-06T10:00:00Z", names.mapIndexed { index, name ->
-        CatalogMaterial(index.toString(), name, "", "", emptyList())
+        CatalogMaterial(index.toString(), name)
     })
 
     @Test fun manufacturerDescriptionMatchesTheCatalogueGradeAndKeepsItsNameAndId() {

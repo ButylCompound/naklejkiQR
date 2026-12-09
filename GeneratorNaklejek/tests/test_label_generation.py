@@ -1,10 +1,12 @@
 import contextlib
+import http.server
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import date
 from pathlib import Path
@@ -19,12 +21,12 @@ sys.path.insert(0, str(PROJECT_DIR))
 import gui as generator_gui
 import label_generator
 import main
+import name_lists
 import label_utils
 from label_generator import LatexError, TemplateError, generate_pdf
 from label_utils import (
     escape_latex,
     normalize_label_date,
-    numbered_pack_names,
     validate_label_input,
     validate_qr_fields,
     validate_lot_allocations,
@@ -142,16 +144,6 @@ class LabelInputTests(GeneratorTestCase):
         with self.assertRaisesRegex(ValueError, 'YYYY-MM-DD HH:MM'):
             normalize_label_date('25.08.2026 09:05')
 
-    def test_pack_names_and_invalid_counts(self):
-        names = numbered_pack_names('Raw Material', 12)
-
-        self.assertEqual(names[0], 'Raw Material (1)')
-        self.assertEqual(names[-1], 'Raw Material (12)')
-        for value in (0, -1, 1.5, True, '2'):
-            with self.subTest(value=value):
-                with self.assertRaisesRegex(ValueError, 'positive integer'):
-                    numbered_pack_names('Raw Material', value)
-
 
 class PdfGenerationTests(GeneratorTestCase):
     def test_shared_android_reader_fixtures_match_generated_payloads(self):
@@ -175,11 +167,11 @@ class PdfGenerationTests(GeneratorTestCase):
                 patch.object(label_generator, 'compile_pdf', return_value='label.pdf') as compile_pdf,
                 patch.object(label_generator.secrets, 'token_urlsafe', return_value='aB3dE_fG'),
             ):
-                generate_pdf('Material (1)', '25', operator='QC', date_override='2026-11-02 08:00',
+                generate_pdf('Material', '25', operator='QC', date_override='2026-11-02 08:00',
                              lot_number='LOT_01&A#5', template_file='sticker_template_lots.tex')
 
             self.assertEqual(qr.return_value.add_data.call_args.args[0],
-                             'Material (1) | 25 kg | 2026-11-02 08:00 | QC | aB3dE_fG | LOT_01&A#5')
+                             'Material | 25 kg | 2026-11-02 08:00 | QC | aB3dE_fG | LOT_01&A#5')
             tex = compile_pdf.call_args.args[0]
             self.assertIn(r'LOT\_01\&A\#5', tex)
             self.assertLess(tex.index('Nazwa:'), tex.index('Nr partii:'))
@@ -203,10 +195,10 @@ class PdfGenerationTests(GeneratorTestCase):
                     ) as token,
                 ):
                     for _ in range(2):
-                        generate_pdf('Materiał (1)', '12,5', operator=operator, date_override='2026-10-16 08:00')
+                        generate_pdf('Materiał', '12,5', operator=operator, date_override='2026-10-16 08:00')
                         payload = qr.return_value.add_data.call_args.args[0]
                         fields = [field.strip() for field in payload.split('|')]
-                        self.assertEqual(fields[:4], ['Materiał (1)', '12,5 kg', '2026-10-16 08:00', operator])
+                        self.assertEqual(fields[:4], ['Materiał', '12,5 kg', '2026-10-16 08:00', operator])
                         self.assertRegex(fields[4], r'^[A-Za-z0-9_-]{8}$')
                         self.assertNotIn(fields[4], compile_pdf.call_args.args[0])
                     self.assertEqual(token.call_count, 2)
@@ -365,10 +357,11 @@ class CliTests(GeneratorTestCase):
     def setUp(self):
         self.runner = CliRunner()
 
-    def invoke(self, arguments, state=None):
+    def invoke(self, arguments, state=None, input=None):
         state = state or {'last_product_name': '', 'last_operator': ''}
-        with patch.object(main, 'load_state', return_value=state):
-            return self.runner.invoke(main.app, arguments)
+        lists = SimpleNamespace(products=['Product'], materials=['Material'])
+        with patch.object(main, 'load_state', return_value=state), patch.object(main, 'load_lists', return_value=lists):
+            return self.runner.invoke(main.app, arguments, input=input)
 
     def test_cli_production_requires_date_initials_and_small_size(self):
         cases = [
@@ -420,6 +413,26 @@ class CliTests(GeneratorTestCase):
         print_label.assert_called_once()
         save_state.assert_not_called()
 
+    def test_cli_checks_names_against_the_lists_in_production_and_packs(self):
+        with (
+            patch.object(main, 'factory_date_needs_warning', return_value=False),
+            patch.object(main, 'generate_pdf', return_value='label.pdf') as generate,
+            patch.object(main, 'save_state'),
+        ):
+            production = ['--mode', 'production', '--weight', '25', '--operator', 'QC', '--date', '2026-11-12 08:00', '--no-print']
+            declined = self.invoke([*production, '--name', 'Unlisted'], input='n\n')
+            self.assertEqual(declined.exit_code, 1)
+            self.assertIn('not on the product or material list', declined.output)
+            generate.assert_not_called()
+            for typed, listed in (('product', 'Product'), ('MATERIAL', 'Material')):
+                self.assertEqual(self.invoke([*production, '--name', typed]).exit_code, 0)
+                self.assertEqual(generate.call_args.args[0], listed)
+            generate.reset_mock()
+            refused = self.invoke(['--mode', 'packs', '--packs', '2', '--name', 'Material (1)', '--weight', '25', '--no-print'])
+            self.assertEqual(refused.exit_code, 1)
+            self.assertIn('not on the material list', refused.output)
+            generate.assert_not_called()
+
     def test_cli_office_accepts_blank_date_and_initials_at_both_sizes(self):
         for size, expected in zip(('100x60', '100x150'), label_generator.LABEL_SIZES):
             with (
@@ -447,7 +460,7 @@ class CliTests(GeneratorTestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(generate.call_count, 12)
         self.assertEqual(print_label.call_count, 72)
-        self.assertEqual([call.args[0] for call in generate.call_args_list], [f'Material ({i})' for i in range(1, 13)])
+        self.assertEqual([call.args[0] for call in generate.call_args_list], ['Material'] * 12)
         self.assertEqual([call.kwargs['lot_number'] for call in generate.call_args_list], ['LOT-A'] * 3 + ['LOT-B'] * 9)
         self.assertEqual(len({call.kwargs['date_override'] for call in generate.call_args_list}), 1)
         self.assertTrue(all(call.kwargs['template_file'] == 'sticker_template_lots.tex' for call in generate.call_args_list))
@@ -549,6 +562,7 @@ class PackModeTests(GeneratorTestCase):
             pack_mode=True,
             production_mode=False,
             name_var=FakeVar('Raw Material'),
+            lists=SimpleNamespace(products=[], materials=['Raw Material']),
             weight_var=FakeVar('25'),
             unit_var=FakeVar('kg'),
             operator_var=FakeVar('QC'),
@@ -578,8 +592,7 @@ class PackModeTests(GeneratorTestCase):
 
         generated_names = [call.args[0] for call in generate.call_args_list]
         generated_dates = {call.kwargs['date_override'] for call in generate.call_args_list}
-        self.assertEqual(generated_names[0], 'Raw Material (1)')
-        self.assertEqual(generated_names[-1], 'Raw Material (12)')
+        self.assertEqual(generated_names, ['Raw Material'] * 12)
         self.assertEqual(generate.call_args_list[0].kwargs['output_stem'], 'output_pack_001')
         self.assertEqual(generate.call_args_list[-1].kwargs['output_stem'], 'output_pack_012')
         self.assertEqual(len(generated_dates), 1)
@@ -591,7 +604,7 @@ class PackModeTests(GeneratorTestCase):
         self.assertIn('Wydrukowano 72 naklejek', fake_app.status_var.get())
         show_error.assert_not_called()
 
-    def test_lot_packs_keep_numbering_and_multiply_copies_at_both_sizes(self):
+    def test_lot_packs_share_the_material_name_and_multiply_copies_at_both_sizes(self):
         for label_size in label_generator.LABEL_SIZES:
             fake_app = self.app(label_size)
             fake_app.add_lots_var.set(True)
@@ -608,7 +621,7 @@ class PackModeTests(GeneratorTestCase):
             self.assertEqual(generate.call_count, 12)
             self.assertEqual(print_label.call_count, 72)
             self.assertEqual([call.kwargs['lot_number'] for call in generate.call_args_list], ['A-01'] * 3 + ['B-02'] * 9)
-            self.assertEqual([call.args[0] for call in generate.call_args_list], [f'Raw Material ({i})' for i in range(1, 13)])
+            self.assertEqual([call.args[0] for call in generate.call_args_list], ['Raw Material'] * 12)
             self.assertTrue(all(call.kwargs['template_file'] == 'sticker_template_lots.tex' for call in generate.call_args_list))
             self.assertTrue(all(call.kwargs['label_size'] == label_size for call in generate.call_args_list))
             show_error.assert_not_called()
@@ -689,6 +702,7 @@ class PackModeTests(GeneratorTestCase):
             'pack_mode': True,
             'production_mode': False,
             'name_var': FakeVar('Raw Material'),
+            'lists': SimpleNamespace(products=[], materials=['Raw Material']),
             'weight_var': FakeVar('25'),
             'unit_var': FakeVar('kg'),
             'operator_var': FakeVar('QC'),
@@ -718,6 +732,7 @@ class FactoryModeTests(GeneratorTestCase):
             pack_mode=False,
             production_mode=production_mode,
             name_var=FakeVar('Product'),
+            lists=SimpleNamespace(products=['Product'], materials=['Material']),
             weight_var=FakeVar('25'),
             unit_var=FakeVar('kg'),
             operator_var=FakeVar('QC'),
@@ -883,6 +898,8 @@ class GuiModeTests(GeneratorTestCase):
                 root.withdraw()
                 try:
                     with (
+                        self.project_directory(),
+                        patch.object(generator_gui.App, 'refresh_lists'),
                         patch.object(generator_gui, 'load_state', return_value={'last_label_size': label_generator.LABEL_SIZES[1]}),
                         patch.object(generator_gui, 'get_printers', return_value=['Zebra']),
                     ):
@@ -900,6 +917,157 @@ class GuiModeTests(GeneratorTestCase):
                     self.assertEqual(hasattr(app, 'lots_btn'), mode == 'packs')
                 finally:
                     root.destroy()
+
+
+class NameListTests(GeneratorTestCase):
+    @contextlib.contextmanager
+    def server(self, payload):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps(payload).encode()
+                self.send_response(200 if self.path == '/materials/catalogue' else 404)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f'http://127.0.0.1:{server.server_address[1]}'
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_settings_file_is_created_empty_and_addresses_are_server_roots(self):
+        with self.project_directory():
+            with self.assertRaisesRegex(ValueError, 'Brak adresu serwera w pliku .*settings.ini'):
+                name_lists.NameLists().refresh()
+            self.assertIn('adres_zapasowy =', Path('settings.ini').read_text(encoding='utf-8'))
+            Path('settings.ini').write_text(
+                '[serwer]\nadres = http://10.0.0.1:3000/materials/catalogue\nadres_zapasowy = http://10.0.0.1:3000/\n', encoding='utf-8-sig')
+            self.assertEqual(name_lists.server_roots(), ['http://10.0.0.1:3000'])
+            for content, error in (
+                ('[serwer]\nadres = 10.0.0.1:3000\n', 'Nieprawidłowy adres serwera „10.0.0.1:3000”'),
+                ('[serwer]\nadres = "http://10.0.0.1:3000"\n', 'Nieprawidłowy adres'),
+                ('adres = http://10.0.0.1:3000\n', 'Nie można odczytać pliku'),
+            ):
+                with self.subTest(content=content):
+                    Path('settings.ini').write_text(content, encoding='utf-8')
+                    with self.assertRaisesRegex(ValueError, error):
+                        name_lists.server_roots()
+            Path('settings.ini').write_bytes('# Ąę\n[serwer]\nadres = http://10.0.0.1:3000\n'.encode('cp1250'))
+            with self.assertRaisesRegex(ValueError, 'Nie można odczytać pliku'):
+                name_lists.server_roots()
+
+    def test_fallback_address_is_used_and_lists_survive_a_lost_connection(self):
+        catalogue = {'updatedAt': '2026-12-05T08:00:00Z', 'products': ['Wyrób A'],
+                     'materials': [{'id': '65', 'name': 'Kreda'}], 'suppliers': ['Dostawca']}
+        with self.project_directory(), self.server(catalogue) as fallback:
+            Path('settings.ini').write_text(f'[serwer]\nadres = http://127.0.0.1:9\nadres_zapasowy = {fallback}\n', encoding='utf-8')
+            lists = name_lists.NameLists()
+            self.assertEqual((lists.products, lists.materials), ([], []))
+            self.assertEqual(lists.status(ValueError('brak')), 'Listy nazw niedostępne: brak')
+            lists.refresh()
+            self.assertEqual((lists.products, lists.materials), (['Wyrób A'], ['Kreda']))
+
+            Path('settings.ini').write_text('[serwer]\nadres = http://127.0.0.1:9\n', encoding='utf-8')
+            offline = name_lists.NameLists()
+            with self.assertRaises(ConnectionError) as failure:
+                offline.refresh()
+            self.assertEqual((offline.products, offline.materials), (['Wyrób A'], ['Kreda']))
+            self.assertTrue(offline.status(failure.exception).startswith('Brak połączenia z serwerem, listy nazw z '))
+
+    def test_names_match_without_regard_to_case_or_extra_spaces(self):
+        self.assertEqual(name_lists.NameLists.find('  kreda   MIELONA ', ['Kreda', 'Kreda mielona']), 'Kreda mielona')
+        self.assertIsNone(name_lists.NameLists.find('Kreda (1)', ['Kreda']))
+
+    def test_production_warns_about_names_missing_from_both_lists(self):
+        for answer, name, generated in ((False, 'Nieznany', None), (True, 'Nieznany', 'Nieznany'), (None, '  product ', 'Product'), (None, 'MATERIAL', 'Material')):
+            with self.subTest(name=name, answer=answer):
+                fake_app = FactoryModeTests.app('2026-11-12 08:00')
+                fake_app.name_var.set(name)
+                with (
+                    patch.object(generator_gui, 'factory_date_needs_warning', return_value=False),
+                    patch.object(generator_gui.messagebox, 'askyesno', return_value=answer) as confirm,
+                    patch.object(generator_gui, 'generate_pdf', return_value='label.pdf') as generate,
+                    patch.object(generator_gui, 'print_pdf'),
+                    patch.object(generator_gui, 'save_state'),
+                ):
+                    generator_gui.App._process(fake_app, do_print=True)
+                self.assertEqual(confirm.called, answer is not None)
+                if answer is not None:
+                    self.assertIn('nie ma na liście produktów ani surowców', confirm.call_args.args[1])
+                self.assertEqual(generate.call_args.args[0] if generate.called else None, generated)
+
+    def test_packs_refuse_names_missing_from_the_material_list(self):
+        for materials, name in ((['Raw Material'], 'Raw Material (1)'), ([], 'Raw Material')):
+            with self.subTest(materials=materials):
+                fake_app = PackModeTests.app()
+                fake_app.lists.materials = materials
+                fake_app.name_var.set(name)
+                with (
+                    patch.object(generator_gui.messagebox, 'showerror') as show_error,
+                    patch.object(generator_gui, 'generate_pdf') as generate,
+                ):
+                    generator_gui.App._process(fake_app, do_print=False)
+                self.assertIn('nie ma na liście surowców', show_error.call_args.args[1])
+                self.assertEqual('nie została jeszcze pobrana' in show_error.call_args.args[1], not materials)
+                generate.assert_not_called()
+        fake_app = PackModeTests.app()
+        fake_app.name_var.set('raw  material')
+        fake_app.pack_count_var.set('2')
+        with (
+            patch.object(generator_gui.messagebox, 'showinfo'),
+            patch.object(generator_gui, 'generate_pdf', return_value='label.pdf') as generate,
+            patch.object(generator_gui, 'save_state'),
+        ):
+            generator_gui.App._process(fake_app, do_print=False)
+        self.assertEqual([call.args[0] for call in generate.call_args_list], ['Raw Material'] * 2)
+
+    def test_office_prints_any_name_without_asking(self):
+        fake_app = FactoryModeTests.app('', production_mode=False)
+        fake_app.name_var.set('Dowolna nazwa')
+        with (
+            patch.object(generator_gui.messagebox, 'askyesno') as confirm,
+            patch.object(generator_gui, 'generate_pdf', return_value='label.pdf') as generate,
+            patch.object(generator_gui, 'print_pdf'),
+            patch.object(generator_gui, 'save_state'),
+        ):
+            generator_gui.App._process(fake_app, do_print=True)
+        confirm.assert_not_called()
+        self.assertEqual(generate.call_args.args[0], 'Dowolna nazwa')
+
+    def test_name_field_completes_and_narrows_the_list_while_typing(self):
+        try:
+            root = generator_gui.tk.Tk()
+        except generator_gui.tk.TclError as error:
+            self.skipTest(str(error))
+        root.withdraw()
+        try:
+            box = generator_gui.NameCombobox(root)
+            box.set_choices(['Kaolin', 'Kreda', 'Kreda mielona', 'Talk'])
+            box.insert(0, 'kr')
+            box._typed(SimpleNamespace(keysym='r', char='r'))
+            self.assertEqual(box.get(), 'Kreda')
+            self.assertEqual(box.selection_get(), 'eda')
+            self.assertEqual(list(box['values']), ['Kreda', 'Kreda mielona'])
+            box.delete(0, 'end')
+            box.insert(0, 'mielona')
+            box._typed(SimpleNamespace(keysym='a', char='a'))
+            self.assertEqual(box.get(), 'mielona')
+            self.assertEqual(list(box['values']), ['Kreda mielona'])
+        finally:
+            root.destroy()
+
+    def test_office_and_production_offer_both_lists_and_packs_only_materials(self):
+        lists = SimpleNamespace(products=['Wyrób', 'Kreda'], materials=['kreda', 'Akryl'])
+        for production in (False, True):
+            self.assertEqual(generator_gui.App.choices(SimpleNamespace(production_mode=production, pack_mode=False, lists=lists)), ['Akryl', 'Kreda', 'Wyrób'])
+        self.assertEqual(generator_gui.App.choices(SimpleNamespace(production_mode=False, pack_mode=True, lists=lists)), ['kreda', 'Akryl'])
 
 
 @unittest.skipIf(os.name == 'nt', 'Native CUPS printing tests')

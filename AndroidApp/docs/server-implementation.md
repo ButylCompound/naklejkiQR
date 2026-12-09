@@ -1,6 +1,6 @@
 # Warehouse API — server implementation handoff
 
-Implement a small server for the Android app in this workspace. The server registers phones, mirrors the SharePoint materials list, publishes label parsing rules, and stores approved PZ documents with their PDFs. The app implements the routes, payloads, and offline workflow described below.
+Implement a small server for the Android app in this workspace. The server registers phones, serves the material and supplier lists, publishes label parsing rules, and stores approved PZ documents with their PDFs. The app implements the routes, payloads, and offline workflow described below.
 
 Read these files together:
 
@@ -49,10 +49,9 @@ Android's sync and connection test use the `/catalogue` suffix. Configure both b
 
 - Use UTF-8 JSON and `Content-Type: application/json`, except for binary APK downloads. Return HTTP 200/201 with the specified JSON for successful writes, and 200 for the catalogue. Do not return an empty 204, an HTML login page, or a redirect.
 - Serve these exact paths without adding a required trailing slash. Configure the framework/reverse proxy accordingly.
-- The phone uses a 10-second connection timeout and a 20-second read timeout (60 seconds for APK download reads). Serve the cached catalogue immediately; SharePoint refresh must run independently of phone requests.
+- The phone uses a 10-second connection timeout and a 20-second read timeout (60 seconds for APK download reads). Serve the catalogue immediately from the stored lists.
 - Saving the address queues registration, catalogue/rule refresh, and pending uploads in the background. Connection failures do not block local PZ/RW work. Background attempts retry with backoff, and a connected periodic job runs hourly. Scheduling is best effort.
 - **Testuj połączenie** uses `GET /materials/catalogue` through each entered base URL and validates each catalogue separately. It shows the result for both routes. It does not register the phone, save the addresses, replace the phone's catalogue, or upload documents. This route must work for an allowed phone before app registration.
-- A catalogue refresh failure must not prevent the server accepting valid backups. SharePoint availability must not gate registration or PZ storage.
 
 ## Local and Tailscale addresses
 
@@ -87,27 +86,9 @@ Before registration succeeds, the phone can approve documents using device numbe
 
 Different unregistered phones can have the same visible document number. Use the document UUID as the backup key; do not make the visible PZ number globally unique. Accept older document years and late uploads. Do not renumber incoming documents based on the server's clock.
 
-## SharePoint mirror
+## Name lists
 
-Source: [Magazyn / Surowce](https://almarapolymers.sharepoint.com/sites/Magazyn/Lists/Surowce/AllItems.aspx).
-
-| API property | Source field previously inspected |
-| --- | --- |
-| `id` | String form of list item `ID` |
-| `name` | `Title` |
-| `type` | `field_1` (Rodzaj) |
-| `group` | `field_2` (Grupa) |
-| `suppliers` | Cleaned `Dostawcy` text converted to an array |
-
-Confirm these internal field names during setup. `Dostawcy` was plain text, not a lookup. Trim surrounding whitespace, use `[]` for missing suppliers, and preserve company names. Do not split on punctuation without confirming the source convention. Use empty strings for missing type/group values. Material IDs must remain stable.
-
-Run an unattended refresh on startup and periodically; a configurable 15-minute interval is a proposed default. Read all list items with their fields through Microsoft Graph, following every `@odata.nextLink` until complete. See [list items](https://learn.microsoft.com/en-us/graph/api/listitem-list?view=graph-rest-1.0) and [Graph pagination](https://learn.microsoft.com/en-us/graph/paging).
-
-Keep Microsoft credentials on the server. Configure application read access to the selected list or site, for example Selected permissions plus an explicit read grant; admin consent alone does not grant resource access. The workspace's interactive M365 CLI login is not an unattended service identity. See [Microsoft Selected permissions](https://learn.microsoft.com/en-us/graph/permissions-selected-overview).
-
-Build and validate a full snapshot before replacing the stored one atomically. `updatedAt` is the time of the last successful complete refresh, with an ISO 8601 offset. A failed, interrupted, or partial refresh retains both the previous snapshot and its previous timestamp. Serve that snapshot even while SharePoint is unavailable.
-
-Before any successful refresh, return 503 unless a valid complete snapshot was explicitly seeded. An intentionally empty source list is valid; an upstream failure is not an empty catalogue. Do not invent barcode, lot, unit, or weight fields from names. Manual suppliers/materials remain allowed in PZ documents.
+The catalogue comes from three lists maintained on the warehouse portal: products, materials and suppliers. See [the catalogue contract](server-api.md#2-materials-catalogue). On its first start the lists replaced the SharePoint mirror: the server copied the last SharePoint snapshot once, keeping material IDs, and collected its suppliers into the supplier list.
 
 ## Label rules
 
@@ -159,13 +140,13 @@ Keep local/server retention independent. Phones upload approved PZs only. RW use
 - Return 400/422 for malformed or invalid input, 403 for denied access, 409 for conflicting immutable documents, 413 for a configured size limit, and 503 for temporary unavailability. The current client retries failed uploads and shows HTTP status; log useful validation/conflict details on the server.
 - Set a configurable body-size limit large enough for complete Base64 PDFs; 25 MiB is a proposed starting limit for the HTTP JSON body, to confirm with actual documents. Apply a matching reverse-proxy limit. Do not silently truncate data.
 - Back up the device registry, number-allocation state, last good catalogue, document database, and PDFs together. Test a restore. A fresh registry must not silently replace the existing assignments.
-- Document the base URL, persistent data locations, access rules, refresh interval, and Microsoft identity configuration. Keep secrets outside source control and logs.
+- Document the base URL, persistent data locations, access rules, and Microsoft identity configuration. Keep secrets outside source control and logs.
 
 ## Acceptance checks
 
 1. Repeat registration, concurrent registration, restart, and restore preserve stable, distinct positive device numbers.
 2. An allowed unregistered phone can call GET for the connection test, without a registration side effect. Requests outside the allowed network identity are denied.
-3. Catalogue output validates against the schema. Failed later pages or a SharePoint outage preserve the entire previous snapshot and its timestamp.
+3. Catalogue output validates against the schema and reflects every list change made on the warehouse portal.
 4. A normal approved PZ and a PZ approved under device 00 both upload successfully after registration. Their visible numbers remain unchanged; matching visible numbers with different UUIDs are stored separately.
 5. A lost acknowledgment and concurrent duplicate uploads produce one complete stored document and valid acknowledgments for each current request body.
 6. Reordered JSON keys or an equivalent regenerated PDF do not cause a conflict. Changed document contents under the same UUID produce 409 without overwriting data.

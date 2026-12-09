@@ -137,8 +137,28 @@ class ReviewFixesTest {
         assertTrue(saved.items.none { it.key == scan().key })
     }
 
+    @Test fun inventoryPreservesPrintedNumbersAndDeletesCountedPalletsIndividually() {
+        val session = SessionStore.createSession(context, "Pallet labels", Session.TYPE_RAW)!!
+        val raw = "PA 6 (7) | 25 kg | 2026-11-10 08:00 | JK | abcdefgh | LOT1"
+        val item = QrParser.parse(raw, "now")!!.copy(raw = raw)
+        assertEquals(3, SessionStore.addItems(context, session.id, PalletExpansion.expand(item, 3)))
+        assertEquals(2, SessionStore.addItems(context, session.id, PalletExpansion.expand(item, 2)))
+        SessionStore.close(context)
+
+        val saved = SessionStore.getSession(context, session.id)!!
+        assertEquals(List(5) { raw }, saved.items.map { it.raw })
+        assertEquals(5, saved.items.map { it.selectionKey }.toSet().size)
+        val selected = saved.items[1]
+        SessionStore.deleteItems(context, session.id, setOf(selected.selectionKey))
+        val remaining = SessionStore.getSession(context, session.id)!!
+        assertEquals(saved.items - selected, remaining.items)
+        val rows = CsvExporter.buildCsv(remaining).lines()
+        assertEquals(List(4) { "PA 6 (7)" }, rows.slice(1..4).map { it.split(';')[2] })
+        assertTrue(rows.contains("Łączna ilość (kg);100"))
+    }
+
     @Test fun catalogueAndRulesStayParsedUntilReloadOrReplacement() {
-        val catalogue = MaterialCatalog(PzSummary.now(), listOf(CatalogMaterial("1", "PIB32", "", "", emptyList())))
+        val catalogue = MaterialCatalog(PzSummary.now(), listOf(CatalogMaterial("1", "PIB32")))
         CatalogStore.replace(context, catalogue)
         repeat(20) { assertSame(catalogue, CatalogStore.get(context)) }
         File(context.filesDir, "material-catalog.json").writeText("{}")

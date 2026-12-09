@@ -372,8 +372,6 @@ def reconcile_raw_materials(excel_path, csv_path, excel_sheet='Stan magazynowy s
         unit = scan_unit(row, ilosc_col)
         totals_by_unit[unit] += qty
 
-        # Numer opakowania z naklejki ("CROSIL (7)") nie jest częścią nazwy materiału
-        name = re.sub(r'\s*\(\d+\)$', '', name)
         c_norm = norm(name) or name.casefold()
 
         # Dokładna zgodność ma zawsze pierwszeństwo przed dopasowaniem

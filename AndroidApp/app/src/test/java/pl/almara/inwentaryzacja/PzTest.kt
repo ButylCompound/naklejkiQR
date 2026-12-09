@@ -10,10 +10,10 @@ import java.util.TimeZone
 class PzTest {
     @Test fun uniqueCatalogueNamesResolveAfterEditsButAmbiguousOrManualNamesDoNot() {
         val catalogue = MaterialCatalog("2026-11-05T10:00:00Z", listOf(
-            CatalogMaterial("1", "PA 6", "", "", emptyList()),
-            CatalogMaterial("2", "PA 66", "", "", emptyList()),
-            CatalogMaterial("3", "Duplicate", "A", "", emptyList()),
-            CatalogMaterial("4", "Duplicate", "B", "", emptyList())))
+            CatalogMaterial("1", "PA 6"),
+            CatalogMaterial("2", "PA 66"),
+            CatalogMaterial("3", "Duplicate"),
+            CatalogMaterial("4", "Duplicate")))
         assertEquals("1", catalogue.resolve("  pa   6 ")?.id)
         assertNull(catalogue.resolve("PA 6 edited", "1"))
         assertEquals("1", catalogue.resolve("PA 6", "1")?.id)
@@ -150,15 +150,16 @@ class PzTest {
     }
 
     @Test fun catalogueParsesTextChoicesAndTrimsSupplierWhitespace() {
-        val value = JSONObject("""{"updatedAt":"2026-10-27T10:00:00Z","materials":[{"id":"1","name":"PA 6","type":" PA ","group":" Polimery ","suppliers":["\tSupplier ","Supplier",""]}]}""")
+        val value = JSONObject("""{"updatedAt":"2026-10-27T10:00:00Z","products":["Wyrób"],"materials":[{"id":"1","name":" PA 6 "}],"suppliers":["\tSupplier ","Supplier",""]}""")
         val catalog = MaterialCatalog.parse(value)
         assertEquals(listOf("Supplier"), catalog.suppliers)
-        assertEquals("PA", catalog.materials[0].type)
+        assertEquals(listOf(CatalogMaterial("1", "PA 6")), catalog.materials)
+        assertEquals("PA 6", catalog.materials[0].toString())
         assertEquals(catalog, MaterialCatalog.parse(catalog.json()))
     }
 
     @Test fun invalidAndPartialCatalogueResponsesAreRejected() {
-        val valid = JSONObject("""{"updatedAt":"2026-10-27T10:00:00Z","materials":[{"id":"1","name":"PA","type":"","group":"","suppliers":[]}]}""")
+        val valid = JSONObject("""{"updatedAt":"2026-10-27T10:00:00Z","products":[],"materials":[{"id":"1","name":"PA"}],"suppliers":[]}""")
         val duplicate = JSONObject(valid.toString()).apply { getJSONArray("materials").put(getJSONArray("materials").getJSONObject(0)) }
         for (value in listOf(JSONObject("{}"), duplicate, JSONObject(valid.toString()).put("updatedAt", "bad"))) {
             assertTrue(runCatching { MaterialCatalog.parse(value) }.isFailure)

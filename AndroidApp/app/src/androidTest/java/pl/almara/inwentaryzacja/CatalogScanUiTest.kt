@@ -16,7 +16,7 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class CatalogScanUiTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val material = CatalogMaterial("pib32-id", "PIB32", "", "", emptyList())
+    private val material = CatalogMaterial("pib32-id", "PIB32")
 
     private fun restore(catalog: MaterialCatalog?) {
         if (catalog == null) { JsonFiles.delete(File(context.filesDir, "material-catalog.json")); CatalogStore.reload(context) }

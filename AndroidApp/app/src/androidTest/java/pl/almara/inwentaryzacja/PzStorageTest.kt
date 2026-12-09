@@ -897,8 +897,9 @@ class PzStorageTest {
                                 .put("counters", counters).put("recoveryRequired", incomingId != installationId)
                         }
                         request[1] == "/materials/catalogue" -> if (invalidCatalog) JSONObject() else JSONObject()
-                            .put("updatedAt", "2026-10-27T10:00:00Z").put("materials", JSONArray().put(JSONObject()
-                                .put("id", "1").put("name", "PA 6").put("type", "PA").put("group", "Polimery").put("suppliers", JSONArray().put("Dostawca"))))
+                            .put("updatedAt", "2026-10-27T10:00:00Z").put("products", JSONArray())
+                            .put("materials", JSONArray().put(JSONObject().put("id", "1").put("name", "PA 6")))
+                            .put("suppliers", JSONArray().put("Dostawca"))
                         request[1] == "/materials/label-rules" -> labelRules
                         request[0] == "GET" && request[1].contains("/documents") -> {
                             val path = request[1].substringBefore('?').split('/')

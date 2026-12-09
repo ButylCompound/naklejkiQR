@@ -23,7 +23,7 @@ class RawMaterialsMatchingTests(unittest.TestCase):
 
     def test_formatted_excel_and_scan_quantities_compare_without_truncation(self):
         result = self.compare_units([('Material', '1.200,5')], [
-            {'Lp': 1, 'Produkt': 'Material (1)', 'Ilość': '1,200.5 kg'},
+            {'Lp': 1, 'Produkt': 'Material', 'Ilość': '1,200.5 kg'},
         ])
         self.assertEqual(1, result['summary']['matched_groups'])
         self.assertEqual(0, result['summary']['review_groups'])
@@ -31,8 +31,8 @@ class RawMaterialsMatchingTests(unittest.TestCase):
 
     def test_mixed_units_cannot_be_added_into_a_false_excel_match(self):
         result = self.compare_units([('Material', 520)], [
-            {'Lp': 1, 'Produkt': 'Material (1)', 'Ilość': 500, 'Jednostka': 'kg', 'ID': '00000001'},
-            {'Lp': 2, 'Produkt': 'Material (2)', 'Ilość': 20, 'Jednostka': 'szt.', 'ID': '00000002'},
+            {'Lp': 1, 'Produkt': 'Material', 'Ilość': 500, 'Jednostka': 'kg', 'ID': '00000001'},
+            {'Lp': 2, 'Produkt': 'Material', 'Ilość': 20, 'Jednostka': 'szt.', 'ID': '00000002'},
         ])
         record = result['records'][0]
         self.assertEqual(record['Kategoria'], 'weryfikacja')
@@ -89,7 +89,7 @@ class RawMaterialsMatchingTests(unittest.TestCase):
             self._write_expected(excel_path, [('Raw Material', 30), ('Missing', 5)])
             rows = [
                 {'Lp': 1, 'Produkt': 'Raw Material', 'Ilość': 10},
-                {'Lp': 2, 'Produkt': 'Raw Material (2)', 'Ilość': 20},
+                {'Lp': 2, 'Produkt': 'Raw Material', 'Ilość': 20},
                 {'Lp': 3, 'Produkt': 'ZZZZ', 'Ilość': 2},
                 {'Lp': 4, 'Produkt': 'ZZZZ', 'Ilość': 3},
                 {'Lp': 5, 'Produkt': 'ZZZZ', 'Ilość': 1},
@@ -139,15 +139,10 @@ class RawMaterialsMatchingTests(unittest.TestCase):
             result = reconcile_raw_materials(excel_path, csv_path)
             return {r['Produkt']: r for r in result['records']}
 
-    def test_pack_counter_does_not_split_unknown_materials(self):
-        records = self.compare_names([('Material', 10)], [('CROSIL (1)', 1), ('CROSIL (12)', 2)])
-
-        self.assertEqual(records['CROSIL (Brak w bazie)']['Zeskanowana Ilość'], 3)
-
     def test_letters_scattered_in_a_long_name_do_not_match(self):
         records = self.compare_names(
             [('Pansil', 252), ('Addforce FA 406', 200), ('Addforce FR APP201 A', 950)],
-            [('Papier dwustronnie silikonowany DOLPAP (1)', 2), ('ADDFORCE FA 406 (1)', 200)],
+            [('Papier dwustronnie silikonowany DOLPAP', 2), ('ADDFORCE FA 406', 200)],
         )
 
         self.assertEqual(records['Pansil']['Zeskanowana Ilość'], 0)
@@ -155,20 +150,20 @@ class RawMaterialsMatchingTests(unittest.TestCase):
         self.assertEqual(records['Addforce FA 406']['Kategoria'], 'zgodne')
 
     def test_word_order_does_not_matter(self):
-        records = self.compare_names([('MCC 2S BB', 30)], [('BB MCC 2S (1)', 10), ('MCC 2S BB (2)', 20)])
+        records = self.compare_names([('MCC 2S BB', 30)], [('BB MCC 2S', 10), ('MCC 2S BB', 20)])
 
         self.assertEqual(records['MCC 2S BB']['Kategoria'], 'zgodne')
 
     def test_specific_grade_beats_generic_name(self):
         records = self.compare_names(
             [('Bromobutyl', 0), ('Bromobutyl BBK-232', 1620)],
-            [('KAUCZUK bromobutylowy BBK-232 (1)', 1620)],
+            [('KAUCZUK bromobutylowy BBK-232', 1620)],
         )
 
         self.assertEqual(records['Bromobutyl BBK-232']['Kategoria'], 'zgodne')
 
     def test_name_matching_several_materials_equally_goes_to_review(self):
-        records = self.compare_names([('BIIR 2828', 10), ('BIIR - 2302', 20)], [('BIIR (1)', 5), ('BIIR (2)', 6)])
+        records = self.compare_names([('BIIR 2828', 10), ('BIIR - 2302', 20)], [('BIIR', 5), ('BIIR', 6)])
         review = records['BIIR (pasuje do: BIIR 2828 / BIIR - 2302)']
 
         self.assertEqual((review['Zeskanowana Ilość'], review['Kategoria']), (11, 'weryfikacja'))
@@ -204,24 +199,6 @@ class RawMaterialsMatchingTests(unittest.TestCase):
 
             self.assertEqual(records['ĄĘĆ']['Zeskanowana Ilość'], 5)
             self.assertEqual(records['ĄĘĆ']['Kategoria'], 'zgodne')
-
-    def test_numbered_pack_labels_aggregate_to_the_base_material(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir)
-            excel_path = temp_path / 'expected.xlsx'
-            csv_path = temp_path / 'scans.csv'
-            self._write_expected(excel_path, [('Raw Material', 30)])
-            self._write_scans(
-                csv_path,
-                [('Raw Material (1)', 10), ('Raw Material (2)', 20)],
-            )
-
-            result = reconcile_raw_materials(excel_path, csv_path)
-            record = result['records'][0]
-
-            self.assertEqual(record['Produkt'], 'Raw Material')
-            self.assertEqual(record['Zeskanowana Ilość'], 30)
-            self.assertEqual(record['Kategoria'], 'zgodne')
 
     def test_totals_statuses_duplicate_expected_rows_and_footer(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -295,6 +272,45 @@ class RawMaterialsMatchingTests(unittest.TestCase):
 
             self.assertEqual(result['summary']['matched_groups'], 1)
             self.assertEqual(result['records'][0]['Kategoria'], 'zgodne')
+
+    def test_exact_known_name_with_trailing_number_beats_suffix_alias(self):
+        records = self.compare_names(
+            [('ABC-123', 100), ('ABC', 50)],
+            [('ABC-123', 100)],
+        )
+
+        self.assertEqual(('zgodne', 100), (records['ABC-123']['Kategoria'], records['ABC-123']['Zeskanowana Ilość']))
+        self.assertEqual(('brakujace', 0), (records['ABC']['Kategoria'], records['ABC']['Zeskanowana Ilość']))
+
+    def test_exact_known_name_with_parentheses_is_kept_literal(self):
+        records = self.compare_names(
+            [('SM (3)', 10), ('SM', 20)],
+            [('SM (3)', 10)],
+        )
+
+        self.assertEqual(('zgodne', 10), (records['SM (3)']['Kategoria'], records['SM (3)']['Zeskanowana Ilość']))
+        self.assertEqual(records['SM']['Zeskanowana Ilość'], 0)
+
+    def test_pa_6_is_never_split_into_pa(self):
+        records = self.compare_names(
+            [('PA', 5), ('PA 6', 30)],
+            [('PA 6', 30)],
+        )
+
+        self.assertEqual(('zgodne', 30), (records['PA 6']['Kategoria'], records['PA 6']['Zeskanowana Ilość']))
+        self.assertEqual(records['PA']['Zeskanowana Ilość'], 0)
+
+    def test_unknown_scan_with_trailing_number_keeps_original_name(self):
+        records = self.compare_names(
+            [('Material', 10)],
+            [('CROSIL-123', 2), ('NEW MAT 6', 3)],
+        )
+
+        self.assertIn('CROSIL-123 (Brak w bazie)', records)
+        self.assertEqual(records['CROSIL-123 (Brak w bazie)']['Zeskanowana Ilość'], 2)
+        self.assertIn('NEW MAT 6 (Brak w bazie)', records)
+        self.assertEqual(records['NEW MAT 6 (Brak w bazie)']['Zeskanowana Ilość'], 3)
+
 
 
 if __name__ == '__main__':

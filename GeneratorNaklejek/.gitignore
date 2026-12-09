@@ -40,3 +40,8 @@ PZ_PLAN.md
 temp_samplelabels/*
 *.pdf
 *.docx
+
+# Ustawienia serwera i pamięć podręczna list nazw
+settings.ini
+name_lists.json
+name_lists.json.tmp

@@ -1,6 +1,6 @@
 # Warehouse app JSON API
 
-See [server implementation handoff](server-implementation.md) for access controls, storage/retry rules, SharePoint refresh setup, and acceptance checks. The routes below define the server layout under `/materials`; the message formats describe the Android payloads.
+See [server implementation handoff](server-implementation.md) for access controls, storage/retry rules, and acceptance checks. The routes below define the server layout under `/materials`; the message formats describe the Android payloads.
 
 The Android app uses configurable primary and fallback base URLs, for example a local `http://192.168.10.20:8080` and a Tailscale `https://warehouse.example-tailnet.ts.net`. Configure them in **Ustawienia → Serwer i kopie zapasowe**. Both must reach the same device registry, catalogue, label rules, and document backup store. HTTP is also supported for a private LAN/Tailscale deployment. Restrict the service to the intended warehouse devices; the app embeds no Microsoft 365 client secret or shared API key. Microsoft 365 authentication and SharePoint refreshes belong on the server.
 
@@ -88,41 +88,19 @@ Response, HTTP 200 (`catalogue`):
 
 ```json
 {
-  "updatedAt": "2026-10-27T08:00:00Z",
+  "updatedAt": "2026-12-05T08:00:00Z",
+  "products": ["Wyrób A"],
   "materials": [
-    {
-      "id": "1",
-      "name": "AOX 1010",
-      "type": "dodatek",
-      "group": "Dodatki",
-      "suppliers": ["Torimex"]
-    },
-    {
-      "id": "2",
-      "name": "Materiał bez przypisanego dostawcy",
-      "type": "",
-      "group": "",
-      "suppliers": []
-    }
-  ]
+    { "id": "1", "name": "AOX 1010" },
+    { "id": "7d0c2f9e-3b1a-4f0e-9a51-2f6a0f1c7b11", "name": "Kreda mielona" }
+  ],
+  "suppliers": ["Torimex"]
 }
 ```
 
-Return the complete catalogue in one response, not a page or delta. All five material properties are required. IDs are non-empty strings, unique within the catalogue, and stable across refreshes. Do not reuse an ID for a different material. `updatedAt` is an ISO 8601 timestamp with an offset, indicating the last successful source refresh. Retain the last complete snapshot if SharePoint is unavailable; do not publish a partial refresh as a successful catalogue. An intentionally empty materials array is valid.
+Warehouse users maintain the three lists on the server's warehouse portal (**Listy nazw**). The response always contains all of them, sorted by name; any list can be empty. Names are unique within a list regardless of letter case. Material IDs are non-empty strings that stay the same when a material is renamed. Materials copied from the former SharePoint catalogue keep their SharePoint IDs; later entries get UUIDs. `updatedAt` is the time of the last change to any list.
 
-Mapping from [Surowce](https://almarapolymers.sharepoint.com/sites/Magazyn/Lists/Surowce/AllItems.aspx):
-
-| API | SharePoint |
-| --- | --- |
-| id | String form of the list item ID, within this fixed source list |
-| name | Title (displayed as Surowiec) |
-| type | field_1 (Rodzaj) |
-| group | field_2 (Grupa) |
-| suppliers | Cleaned Dostawcy text converted into an array; empty for missing values |
-
-Trim surrounding whitespace. Dostawcy is plain text, not a lookup. Do not split company names at arbitrary punctuation; if multiple suppliers are stored in one text value, establish that source format before converting it. The current list does not contain barcodes, lots, units, or weights. Do not fabricate these fields from a material name.
-
-The phone caches a fully validated snapshot atomically. Invalid or incomplete responses leave the previous cache intact. Supplier suggestions come from this catalogue, but operators can enter a different supplier. Receiving-operator lists are configured locally in the app.
+The phone uses materials and suppliers in PZ and ignores products, which serve the label generator. It caches a fully validated response atomically; invalid or incomplete responses leave the previous cache intact. Operators can still enter a different material or supplier. Receiving-operator lists are configured locally in the app.
 
 ## 3. Label parsing rules
 

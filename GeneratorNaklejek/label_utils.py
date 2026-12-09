@@ -85,13 +85,6 @@ def factory_date_needs_warning(label_date, today=None):
     return entered_date not in (today, today - timedelta(days=1))
 
 
-def numbered_pack_names(product_name, pack_count):
-    """Return product names suffixed from ``(1)`` through ``(pack_count)``."""
-    if not isinstance(pack_count, int) or isinstance(pack_count, bool) or pack_count < 1:
-        raise ValueError('Pack count must be a positive integer.')
-    return [f'{product_name} ({number})' for number in range(1, pack_count + 1)]
-
-
 def validate_lot_number(value):
     value = str(value).strip()
     if not value:

@@ -35,10 +35,10 @@ class PzUiTest {
     @Test fun catalogueEditUndoAndTypedNamesSaveCorrectIdsAndManualEntriesAreMarked() {
         val previous = CatalogStore.get(context)
         CatalogStore.replace(context, MaterialCatalog("2026-11-05T10:00:00Z", listOf(
-            CatalogMaterial("pa6", "PA 6", "", "", emptyList()),
-            CatalogMaterial("pa66", "PA 66", "", "", emptyList()),
-            CatalogMaterial("duplicate1", "Duplicate", "A", "", emptyList()),
-            CatalogMaterial("duplicate2", "Duplicate", "B", "", emptyList()))))
+            CatalogMaterial("pa6", "PA 6"),
+            CatalogMaterial("pa66", "PA 66"),
+            CatalogMaterial("duplicate1", "Duplicate"),
+            CatalogMaterial("duplicate2", "Duplicate"))))
         try {
             for ((name, expectedId) in listOf("PA 6" to "pa6", "  pa   66 " to "pa66", "Custom material" to null, "Duplicate" to null)) {
                 val doc = PzStore.create(context)
@@ -280,7 +280,7 @@ class PzUiTest {
         assumeTrue(Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish"))
         val previousCatalog = CatalogStore.get(context)
         CatalogStore.replace(context, MaterialCatalog(PzSummary.now(), listOf(
-            CatalogMaterial("pib-test", "PIB32", "", "", emptyList()))))
+            CatalogMaterial("pib-test", "PIB32"))))
         val doc = PzStore.create(context)
         val read = LabelRuleStore.get(context).apply(LabelRead(PzSummary.now(),
             listOf(LabelCode("PIB32 / SPXFPG005E / 20260721 / 175,000", "QR_CODE")), ""))
@@ -340,7 +340,7 @@ class PzUiTest {
             instrumentation.uiAutomation.executeShellCommand("wm dismiss-keyguard").close()
             Settings.setReceivers(context, listOf("PZ Test Receiver"))
             CatalogStore.replace(context, MaterialCatalog(PzSummary.now(), listOf(
-                CatalogMaterial("ui-test", "PA 6", "", "", listOf("Dostawca z katalogu")))))
+                CatalogMaterial("ui-test", "PA 6")), listOf("Dostawca z katalogu")))
             editEntry(doc.id, unknown = false, rotate = true)
             editEntry(doc.id, unknown = true)
             val original = PzStore.get(context, doc.id)!!

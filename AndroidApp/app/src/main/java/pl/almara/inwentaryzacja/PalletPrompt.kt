@@ -32,7 +32,7 @@ object PalletPrompt {
             addView(preview)
         }
         val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle(PalletName.base(item.product))
+            .setTitle(item.product)
             .setMessage(context.getString(
                 R.string.pallet_count_prompt, item.labelDate, Format.quantity(item), existingCount
             ))

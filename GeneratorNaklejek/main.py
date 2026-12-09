@@ -7,7 +7,8 @@ from enum import Enum
 from typing import List, Optional
 
 from label_generator import LABEL_SIZES, LatexError, TemplateError, generate_pdf
-from label_utils import factory_date_needs_warning, normalize_label_date, numbered_pack_names, validate_label_input, validate_lot_allocations
+from label_utils import factory_date_needs_warning, normalize_label_date, validate_label_input, validate_lot_allocations
+from name_lists import NameLists
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 
@@ -46,6 +47,14 @@ def load_state():
             return json.load(f)
     return {"last_product_name": ""}
 
+def load_lists():
+    lists = NameLists()
+    try:
+        lists.refresh()
+    except Exception as error:
+        safe_print(lists.status(error), err=True)
+    return lists
+
 def save_state(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False)
@@ -61,13 +70,13 @@ def create(
     operator: str = typer.Option(None, "--operator", "-o", help="Operator initials (defaults to last used)"),
     template_file: Optional[str] = typer.Option(None, "--template", "-t", help="Template file (defaults to the standard or lot template)"),
     unit: str = typer.Option("kg", "--unit", "-u", help="Unit of measure ('kg' or 'szt.')"),
-    mode: Mode = typer.Option(Mode.office, "--mode", help="Production, office or numbered packs"),
+    mode: Mode = typer.Option(Mode.office, "--mode", help="Production, office or packs"),
     size: LabelSize = typer.Option(LabelSize.small, "--size", help="Sticker size in millimetres"),
     pack_count: Optional[int] = typer.Option(None, "--packs", help="Number of packs; required in packs mode"),
     lots: List[str] = typer.Option(None, "--lot", help="Lot allocation as LOT:COUNT; repeat for each lot"),
 ):
     """
-    Generate and print product or numbered pack QR labels.
+    Generate and print product or pack QR labels.
     """
     state = load_state()
     
@@ -103,7 +112,18 @@ def create(
             operator,
         )
         label_date = normalize_label_date(date_override.strip() if date_override else None)
-        label_names = numbered_pack_names(product_name, pack_count) if mode == Mode.packs else [product_name]
+        if mode == Mode.production:
+            lists = load_lists()
+            listed = NameLists.find(product_name, lists.products + lists.materials)
+            if listed is None and not typer.confirm(f'"{product_name}" is not on the product or material list. Continue?'):
+                raise typer.Exit(code=1)
+            product_name = listed or product_name
+        elif mode == Mode.packs:
+            listed = NameLists.find(product_name, load_lists().materials)
+            if listed is None:
+                raise ValueError(f'"{product_name}" is not on the material list.')
+            product_name = listed
+        label_names = [product_name] * (pack_count if mode == Mode.packs else 1)
         pack_lots = [None] * len(label_names)
         if lots:
             rows = []

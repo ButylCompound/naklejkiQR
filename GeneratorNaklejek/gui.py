@@ -2,10 +2,13 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 import json
 import os
+import queue
 import subprocess
+import threading
 
 from label_generator import LABEL_SIZES, generate_pdf
-from label_utils import factory_date_needs_warning, normalize_label_date, numbered_pack_names, validate_label_input, validate_lot_allocations
+from label_utils import factory_date_needs_warning, normalize_label_date, validate_label_input, validate_lot_allocations
+from name_lists import REFRESH_INTERVAL_MS, NameLists, name_key
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 
@@ -193,6 +196,33 @@ class ScrollableForm(ttk.Frame):
             self.canvas.yview_moveto((bottom - visible_height) / self.body.winfo_reqheight())
 
 
+class NameCombobox(ttk.Combobox):
+    """Combobox that narrows its list and completes the name while typing."""
+
+    NAVIGATION_KEYS = {'Up', 'Down', 'Left', 'Right', 'Home', 'End', 'Return', 'KP_Enter', 'Escape', 'Tab'}
+
+    def __init__(self, parent, **kwargs):
+        super().__init__(parent, **kwargs)
+        self.choices = []
+        self.bind('<KeyRelease>', self._typed, add='+')
+
+    def set_choices(self, choices):
+        self.choices = list(choices)
+        self['values'] = self.choices
+
+    def _typed(self, event):
+        if event.keysym in self.NAVIGATION_KEYS:
+            return
+        typed = self.get()[:self.index('insert')]
+        self['values'] = [choice for choice in self.choices if typed.casefold() in choice.casefold()]
+        match = next((choice for choice in self.choices if choice.casefold().startswith(typed.casefold())), None)
+        if typed and match and event.char and event.char.isprintable():
+            self.delete(0, 'end')
+            self.insert(0, match)
+            self.icursor(len(typed))
+            self.select_range(len(typed), 'end')
+
+
 class LotDialog(tk.Toplevel):
     def __init__(self, parent, lots, pack_count, on_confirm):
         super().__init__(parent)
@@ -288,6 +318,7 @@ class App:
         style.configure('TLabel', font=('Segoe UI', 11))
         style.configure('Header.TLabel', font=('Segoe UI', 14, 'bold'))
         style.configure('TButton', font=('Segoe UI', 11))
+        self.root.option_add('*TCombobox*Listbox.font', ('Segoe UI', 11))
         
         self.state = load_state()
         self.form = ScrollableForm(root)
@@ -299,8 +330,13 @@ class App:
         
         ttk.Label(root, text="Nazwa Produktu:").pack(anchor="w", pady=(0, 5))
         self.name_var = tk.StringVar(value=self.state.get("last_product_name", ""))
-        self.name_entry = ttk.Entry(root, textvariable=self.name_var, font=('Segoe UI', 12))
-        self.name_entry.pack(fill="x", pady=(0, 15))
+        self.name_entry = NameCombobox(root, textvariable=self.name_var, font=('Segoe UI', 12))
+        self.name_entry.pack(fill="x")
+        self.lists = NameLists()
+        self.list_results = queue.Queue()
+        self.lists_status_var = tk.StringVar(value=self.lists.status())
+        ttk.Label(root, textvariable=self.lists_status_var, font=('Segoe UI', 9), foreground="gray", wraplength=390).pack(anchor="w", pady=(2, 15))
+        self.name_entry.set_choices(self.choices())
         
         ttk.Label(root, text="Ilość netto:").pack(anchor="w", pady=(0, 5))
         weight_frame = ttk.Frame(root)
@@ -421,6 +457,33 @@ class App:
 
         # Bind Enter key to Print
         self.root.bind('<Return>', lambda e: self.on_print())
+        self.refresh_lists()
+
+    def choices(self):
+        if self.pack_mode:
+            return self.lists.materials
+        names = {name_key(name): name for name in self.lists.materials + self.lists.products}
+        return sorted(names.values(), key=str.casefold)
+
+    def refresh_lists(self):
+        def work():
+            try:
+                self.lists.refresh()
+                self.list_results.put(None)
+            except Exception as error:
+                self.list_results.put(error)
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(200, self.show_lists)
+        self.root.after(REFRESH_INTERVAL_MS, self.refresh_lists)
+
+    def show_lists(self):
+        try:
+            error = self.list_results.get_nowait()
+        except queue.Empty:
+            self.root.after(200, self.show_lists)
+            return
+        self.lists_status_var.set(self.lists.status(error))
+        self.name_entry.set_choices(self.choices())
 
     def edit_lots(self):
         try:
@@ -465,7 +528,23 @@ class App:
         except ValueError as error:
             messagebox.showerror("Błąd", polish_error_message(error))
             return
-            
+
+        if self.production_mode:
+            listed = NameLists.find(prod_name, self.lists.products + self.lists.materials)
+            if listed is None and not messagebox.askyesno(
+                "Ostrzeżenie",
+                f"Nazwy „{prod_name}” nie ma na liście produktów ani surowców.\n\nCzy mimo to kontynuować?",
+            ):
+                return
+            prod_name = listed or prod_name
+        elif self.pack_mode:
+            listed = NameLists.find(prod_name, self.lists.materials)
+            if listed is None:
+                missing = "" if self.lists.materials else "\n\nLista surowców nie została jeszcze pobrana z serwera."
+                messagebox.showerror("Błąd", f"Surowca „{prod_name}” nie ma na liście surowców. Wybierz nazwę z listy.{missing}")
+                return
+            prod_name = listed
+
         try:
             copies = int(self.copies_var.get().strip())
             if copies < 1:
@@ -493,7 +572,7 @@ class App:
             if not confirmed:
                 return
 
-        label_names = numbered_pack_names(prod_name, pack_count) if self.pack_mode else [prod_name]
+        label_names = [prod_name] * pack_count
         pack_lots = [None] * pack_count
         if self.pack_mode and self.add_lots_var.get():
             try:

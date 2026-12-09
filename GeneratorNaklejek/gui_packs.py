@@ -1,4 +1,4 @@
-"""Launcher for the numbered raw-material pack label generator."""
+"""Launcher for the raw-material pack label generator."""
 
 import tkinter as tk
 
