@@ -6,7 +6,8 @@ import sys
 from enum import Enum
 from typing import List, Optional
 
-from label_generator import LABEL_SIZES, LatexError, TemplateError, generate_pdf
+import print_log
+from label_generator import LABEL_SIZES, LatexError, TemplateError, generate_pdf, new_label_id
 from label_utils import factory_date_needs_warning, normalize_label_date, validate_label_input, validate_lot_allocations
 from name_lists import NameLists
 
@@ -137,7 +138,9 @@ def create(
             if not typer.confirm(f'Date {label_date[:10]} is neither today nor yesterday. Continue?'):
                 raise typer.Exit(code=1)
 
+        label_size = LABEL_SIZES[0] if size == LabelSize.small else LABEL_SIZES[1]
         for number, (label_name, lot_number) in enumerate(zip(label_names, pack_lots), 1):
+            label_id = new_label_id()
             pdf_path = generate_pdf(
                 label_name,
                 weight,
@@ -146,22 +149,43 @@ def create(
                 unit=unit,
                 template_file=template_file or ('sticker_template_lots.tex' if lot_number else 'sticker_template.tex'),
                 output_stem=f'output_pack_{number:03d}' if mode == Mode.packs else 'output',
-                label_size=LABEL_SIZES[0] if size == LabelSize.small else LABEL_SIZES[1],
+                label_size=label_size,
+                label_id=label_id,
                 **({'lot_number': lot_number} if lot_number is not None else {}),
             )
             safe_print(f'PDF successfully generated: {pdf_path}')
             if print_job:
                 safe_print(f"Sending {copies} copies to printer '{printer_name}'...")
-                for _ in range(copies):
-                    if not _send_to_printer(pdf_path, printer_name):
-                        raise typer.Exit(code=1)
+                printed = 0
+                try:
+                    for _ in range(copies):
+                        if not _send_to_printer(pdf_path, printer_name):
+                            raise typer.Exit(code=1)
+                        printed += 1
+                finally:
+                    if printed:
+                        print_log.record('cli', printer_name, label_name, weight, unit, label_date, operator, label_id, lot_number, printed, label_size)
     except (ValueError, TemplateError, LatexError) as error:
         safe_print(f"Error: {error}", err=True)
         raise typer.Exit(code=1)
+    finally:
+        if print_job:
+            _upload_prints()
 
     state["last_product_name"] = product_name
     state["last_operator"] = operator
     save_state(state)
+
+
+def _upload_prints():
+    """Send queued print records; unsent ones wait for the next run of any generator in this folder."""
+    try:
+        waiting = print_log.send_pending(timeout=5)
+    except (ValueError, OSError) as error:
+        safe_print(f'Print log not sent: {error}', err=True)
+        return
+    if waiting:
+        safe_print(f'{waiting} print record(s) could not be sent yet; they stay queued.', err=True)
 
 
 def _send_to_printer(pdf_path, printer_name):

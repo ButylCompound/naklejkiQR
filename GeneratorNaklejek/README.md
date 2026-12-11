@@ -54,6 +54,12 @@ Addresses must start with `http://` or `https://`; a trailing `/materials` or `/
 
 If the form is taller than the window, a vertical scrollbar appears. Use the scrollbar or mouse wheel to reach the remaining controls. Tabbing to a field also scrolls it into view.
 
+### Print log
+
+Every label sent to a printer is reported to the warehouse server for auditing (**Serwis → Wydruki naklejek**): name, quantity, label date, operator, lot, QR ID, number of copies, label size, generator version, PC and printer name. Saving a PDF without printing is not reported. "Sent to a printer" means SumatraPDF or CUPS accepted the job; a jammed or empty printer is not detected.
+
+Each printed label is first saved as a file in the `wydruki_do_wyslania` folder next to `settings.ini`, then uploaded to the addresses in `settings.ini` and deleted once the server confirms it. Without a connection the files stay there: the GUI versions retry on start, after each print and every 5 minutes, and the CLI at the end of every printing run. Sending the same entry twice does not create a duplicate. An entry the server refuses is renamed to `.rejected` and kept for inspection instead of blocking the rest.
+
 ### Packs Interface
 
 For raw-material deliveries consisting of multiple packs, run:

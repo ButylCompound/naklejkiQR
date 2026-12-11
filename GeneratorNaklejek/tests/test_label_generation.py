@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import http.server
 import json
 import os
@@ -22,6 +23,7 @@ import gui as generator_gui
 import label_generator
 import main
 import name_lists
+import print_log
 import label_utils
 from label_generator import LatexError, TemplateError, generate_pdf
 from label_utils import (
@@ -49,6 +51,13 @@ class FakeVar:
 
 
 class GeneratorTestCase(unittest.TestCase):
+    def setUp(self):
+        """Print records are checked by their own tests; elsewhere they must not touch disk or the network."""
+        self.recorded = patch.object(print_log, 'record').start()
+        self.uploaded = patch.object(generator_gui, 'upload_prints').start()
+        self.cli_uploaded = patch.object(main, '_upload_prints').start()
+        self.addCleanup(patch.stopall)
+
     @contextlib.contextmanager
     def project_directory(self, production_template=False, template=None):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1182,3 +1191,124 @@ class PrintingTests(GeneratorTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PrintLogTests(GeneratorTestCase):
+    @contextlib.contextmanager
+    def receiver(self, refuse=()):
+        received = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_PUT(self):
+                body = self.rfile.read(int(self.headers['Content-Length']))
+                entry = json.loads(body)
+                received.append((self.path, self.headers['X-Content-SHA256'], entry))
+                self.send_response(422 if entry['name'] in refuse else 201)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f'http://127.0.0.1:{server.server_address[1]}', received
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def queue(self, *names):
+        for number, name in enumerate(names):
+            print_log.record('packs', 'Zebra', name, '25', 'kg', '2026-12-11 09:00', '', f'abcdefg{number}', 'LOT-1', 2, label_generator.LABEL_SIZES[0])
+
+    def setUp(self):
+        """These tests exercise the real queue and uploads."""
+
+    def test_entries_wait_offline_then_upload_once_with_a_checksum(self):
+        with self.project_directory():
+            Path('settings.ini').write_text('[serwer]\nadres = http://127.0.0.1:9\n', encoding='utf-8')
+            self.queue('Kreda', 'Talk')
+            self.assertEqual(len(print_log.pending()), 2)
+            self.assertEqual(print_log.send_pending(timeout=2), 2)
+            with self.receiver() as (address, received):
+                Path('settings.ini').write_text(f'[serwer]\nadres = http://127.0.0.1:9\nadres_zapasowy = {address}\n', encoding='utf-8')
+                self.assertEqual(print_log.send_pending(timeout=2), 0)
+            self.assertEqual(print_log.pending(), [])
+            self.assertEqual([entry['name'] for _, _, entry in received], ['Kreda', 'Talk'])
+            path, checksum, entry = received[0]
+            self.assertRegex(path, r'^/materials/label-prints/[0-9a-f-]{36}$')
+            self.assertEqual(checksum, hashlib.sha256(json.dumps(entry, ensure_ascii=False).encode()).hexdigest())
+            self.assertEqual({key: entry[key] for key in ('variant', 'printer', 'quantity', 'unit', 'labelDate', 'operator', 'lot', 'copies', 'labelSize')},
+                             {'variant': 'paczki', 'printer': 'Zebra', 'quantity': '25', 'unit': 'kg', 'labelDate': '2026-12-11 09:00', 'operator': '', 'lot': 'LOT-1', 'copies': 2, 'labelSize': '100x60'})
+
+    def test_a_refused_entry_is_set_aside_without_blocking_the_rest(self):
+        with self.project_directory(), self.receiver(refuse=('Zła',)) as (address, received):
+            Path('settings.ini').write_text(f'[serwer]\nadres = {address}\n', encoding='utf-8')
+            self.queue('Zła', 'Dobra')
+            self.assertEqual(print_log.send_pending(timeout=2), 0)
+            self.assertEqual(len(received), 2)
+            self.assertEqual(len(list(Path(print_log.QUEUE_DIR).glob('*.rejected'))), 1)
+
+    def test_missing_server_address_keeps_entries_queued(self):
+        with self.project_directory():
+            self.queue('Kreda')
+            with self.assertRaisesRegex(ValueError, 'Brak adresu serwera'):
+                print_log.send_pending()
+            self.assertEqual(len(print_log.pending()), 1)
+
+
+class PrintRecordTests(GeneratorTestCase):
+    def test_gui_records_each_printed_label_with_its_qr_id_and_copies(self):
+        fake_app = PackModeTests.app()
+        fake_app.copies_var.set('3'); fake_app.pack_count_var.set('2')
+        fake_app.add_lots_var.set(True); fake_app.lots = [('LOT-A', '1'), ('LOT-B', '1')]
+        with (
+            patch.object(generator_gui, 'generate_pdf', return_value='label.pdf') as generate,
+            patch.object(generator_gui, 'print_pdf'),
+            patch.object(generator_gui, 'save_state'),
+        ):
+            generator_gui.App._process(fake_app, do_print=True, print_confirmed=True)
+        ids = [call.kwargs['label_id'] for call in generate.call_args_list]
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual([call.args for call in self.recorded.call_args_list], [
+            ('packs', 'Zebra', 'Raw Material', '25', 'kg', generate.call_args_list[0].kwargs['date_override'], 'QC', ids[0], 'LOT-A', 3, label_generator.LABEL_SIZES[0]),
+            ('packs', 'Zebra', 'Raw Material', '25', 'kg', generate.call_args_list[1].kwargs['date_override'], 'QC', ids[1], 'LOT-B', 3, label_generator.LABEL_SIZES[0]),
+        ])
+        self.uploaded.assert_called_once()
+
+    def test_gui_records_only_the_copies_printed_before_an_error_and_nothing_for_pdfs(self):
+        fake_app = FactoryModeTests.app('2026-11-12 08:00')
+        fake_app.copies_var.set('3')
+        with (
+            patch.object(generator_gui, 'factory_date_needs_warning', return_value=False),
+            patch.object(generator_gui, 'generate_pdf', return_value='label.pdf'),
+            patch.object(generator_gui, 'print_pdf', side_effect=[None, RuntimeError('Brak papieru')]),
+            patch.object(generator_gui.messagebox, 'showerror'),
+            patch.object(generator_gui, 'save_state'),
+        ):
+            generator_gui.App._process(fake_app, do_print=True)
+        self.assertEqual(self.recorded.call_args.args[0], 'production')
+        self.assertEqual(self.recorded.call_args.args[9], 1)
+        self.uploaded.assert_called_once()
+        self.recorded.reset_mock()
+        with (
+            patch.object(generator_gui, 'factory_date_needs_warning', return_value=False),
+            patch.object(generator_gui, 'generate_pdf', return_value='label.pdf'),
+            patch.object(generator_gui.os, 'startfile', create=True),
+            patch.object(generator_gui.subprocess, 'call'),
+            patch.object(generator_gui, 'save_state'),
+        ):
+            generator_gui.App._process(fake_app, do_print=False)
+        self.recorded.assert_not_called()
+
+    def test_cli_records_printed_copies_and_uploads_at_the_end(self):
+        with (
+            patch.object(main, 'generate_pdf', return_value='label.pdf'),
+            patch.object(main, '_send_to_printer', return_value=True),
+            patch.object(main, 'save_state'),
+        ):
+            result = CliRunner().invoke(main.app, ['--name', 'Kreda', '--weight', '25', '--copies', '2', '--printer', 'Zebra'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        args = self.recorded.call_args.args
+        self.assertEqual((args[0], args[1], args[2], args[9]), ('cli', 'Zebra', 'Kreda', 2))
+        self.cli_uploaded.assert_called_once()

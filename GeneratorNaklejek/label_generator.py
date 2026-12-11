@@ -49,6 +49,11 @@ def run_pdflatex(tex_path):
             ) from fallback_error
 
 
+def new_label_id():
+    """Return the 8-character ID printed in each label's QR code."""
+    return secrets.token_urlsafe(6)
+
+
 def generate_pdf(
     product_name,
     weight,
@@ -59,6 +64,7 @@ def generate_pdf(
     template_file='sticker_template.tex',
     label_size=LABEL_SIZES[0],
     lot_number=None,
+    label_id=None,
 ):
     product_name, weight, unit, operator = validate_label_input(
         product_name,
@@ -69,7 +75,7 @@ def generate_pdf(
     label_date = normalize_label_date(date_override)
     if lot_number is not None:
         lot_number = validate_lot_number(lot_number)
-    label_id = secrets.token_urlsafe(6)
+    label_id = label_id or new_label_id()
     qr_data = f'{product_name} | {weight} {unit} | {label_date} | {operator} | {label_id}'
     if lot_number is not None:
         qr_data += f' | {lot_number}'

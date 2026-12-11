@@ -3,7 +3,7 @@
 set -eu
 umask 022
 cd "$(dirname "$0")"
-version=1.3
+version=1.4
 mkdir -p dist/deb
 build() {
   variant=$1 entry=$2 title=$3 description=$4
@@ -23,7 +23,7 @@ Depends: python3, python3-tk, python3-jinja2, python3-qrcode, python3-pil, texli
 Description: Generator etykiet QR — $title
  $description
 CONTROL
-  install -m 644 gui.py label_generator.py label_utils.py name_lists.py "$lib/"
+  install -m 644 gui.py label_generator.py label_utils.py name_lists.py print_log.py "$lib/"
   [ "$entry" = gui.py ] || install -m 644 "$entry" "$lib/"
   install -m 644 sticker_template.tex sticker_template_lots.tex logo.png "$share/"
   cat > "$staging/usr/bin/$package" <<LAUNCHER

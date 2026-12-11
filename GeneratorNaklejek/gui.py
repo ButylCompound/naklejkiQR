@@ -6,13 +6,24 @@ import queue
 import subprocess
 import threading
 
-from label_generator import LABEL_SIZES, generate_pdf
+import print_log
+from label_generator import LABEL_SIZES, generate_pdf, new_label_id
 from label_utils import factory_date_needs_warning, normalize_label_date, validate_label_input, validate_lot_allocations
 from name_lists import REFRESH_INTERVAL_MS, NameLists, name_key
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 
 STATE_FILE = "state.json"
+
+
+def upload_prints():
+    """Send queued print records in the background; anything unsent stays queued for the next attempt."""
+    def work():
+        try:
+            print_log.send_pending()
+        except (ValueError, OSError):
+            pass
+    threading.Thread(target=work, daemon=True).start()
 def load_state():
     if os.path.exists(STATE_FILE):
         try:
@@ -458,6 +469,11 @@ class App:
         # Bind Enter key to Print
         self.root.bind('<Return>', lambda e: self.on_print())
         self.refresh_lists()
+        self.retry_prints()
+
+    def retry_prints(self):
+        upload_prints()
+        self.root.after(print_log.RETRY_INTERVAL_MS, self.retry_prints)
 
     def choices(self):
         if self.pack_mode:
@@ -598,6 +614,8 @@ class App:
         self.root.update_idletasks()
         
         printed_count = 0
+        label_size = LABEL_SIZES[0] if self.production_mode else self.label_size_var.get()
+        variant = "packs" if self.pack_mode else "production" if self.production_mode else "office"
         try:
             pdf_paths = []
             for pack_number, label_name in enumerate(label_names, 1):
@@ -608,6 +626,7 @@ class App:
                     output_stem = "output"
                 self.root.update_idletasks()
 
+                label_id, lot = new_label_id(), pack_lots[pack_number - 1]
                 pdf_path = generate_pdf(
                     label_name,
                     weight,
@@ -615,23 +634,25 @@ class App:
                     date_override=label_date,
                     unit=unit,
                     output_stem=output_stem,
-                    label_size=LABEL_SIZES[0] if self.production_mode else self.label_size_var.get(),
-                    **({"lot_number": pack_lots[pack_number - 1], "template_file": "sticker_template_lots.tex"}
-                       if pack_lots[pack_number - 1] is not None else {}),
+                    label_size=label_size,
+                    label_id=label_id,
+                    **({"lot_number": lot, "template_file": "sticker_template_lots.tex"} if lot is not None else {}),
                 )
                 pdf_paths.append(pdf_path)
 
                 if do_print:
-                    for _ in range(copies):
-                        self.status_var.set(f"Wysyłanie do drukarki ({printed_count + 1}/{total_labels})...")
-                        self.root.update_idletasks()
-                        print_pdf(
-                            pdf_path,
-                            printer_name=self.printer_var.get(),
-                            match_pdf_size=True,
-                            label_size=LABEL_SIZES[0] if self.production_mode else self.label_size_var.get(),
-                        )
-                        printed_count += 1
+                    printed = 0
+                    try:
+                        for _ in range(copies):
+                            self.status_var.set(f"Wysyłanie do drukarki ({printed_count + 1}/{total_labels})...")
+                            self.root.update_idletasks()
+                            print_pdf(pdf_path, printer_name=self.printer_var.get(), match_pdf_size=True, label_size=label_size)
+                            printed += 1
+                            printed_count += 1
+                    finally:
+                        if printed:
+                            print_log.record(variant, self.printer_var.get(), label_name, weight, unit, label_date,
+                                             operator, label_id, lot, printed, label_size)
             
             # Save state
             self.state["last_product_name"] = prod_name
@@ -672,12 +693,16 @@ class App:
                             except FileNotFoundError:
                                 subprocess.call(["xdg-open", pdf_path])
 
+            if do_print:
+                upload_prints()
+
             # Clear weight for the next print
             self.weight_var.set("")
             self.weight_entry.focus()
                 
         except Exception as e:
             if do_print and printed_count:
+                upload_prints()
                 self.status_var.set(f"Błąd po wydrukowaniu {printed_count}/{total_labels} naklejek.")
             else:
                 self.status_var.set("Wystąpił błąd.")
